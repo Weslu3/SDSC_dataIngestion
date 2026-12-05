@@ -1,8 +1,7 @@
 """
 run_ols_forecast.py
 
-Builds the final forward-looking OLS enrollment forecast for 2026-2027, 2027-2028,
-and 2028-2029 (pandemic years excluded per LOOCV findings).
+Builds the explanatory OLS enrollment forecast for 2026-2027.
 Computes point forecasts and 95% prediction intervals per program and College-Wide,
 then writes results to pred_ols_forecast.
 """
@@ -52,8 +51,6 @@ MODEL_FORMULA = "enrollment_count ~ time_index + C(program_key)"
 
 FUTURE_HORIZONS = [
     {"years_ahead": 1, "time_index": 6, "label": "2026-2027"},
-    {"years_ahead": 2, "time_index": 7, "label": "2027-2028"},
-    {"years_ahead": 3, "time_index": 8, "label": "2028-2029"},
 ]
 
 
@@ -142,7 +139,7 @@ def main():
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                CREATE TABLE IF NOT EXISTS public.pred_ols_forecast (
+                CREATE TABLE IF NOT EXISTS gold.pred_ols_forecast (
                     id SERIAL PRIMARY KEY,
                     program_key INT,
                     program_name TEXT,
@@ -156,12 +153,12 @@ def main():
                     notes TEXT
                 );
             """)
-            cur.execute("DELETE FROM pred_ols_forecast;")
+            cur.execute("DELETE FROM gold.pred_ols_forecast;")
             notes = "Final production forecast fit on non-pandemic historical data."
             for r in forecast_rows:
                 cur.execute(
                     """
-                    INSERT INTO pred_ols_forecast (
+                    INSERT INTO gold.pred_ols_forecast (
                         program_key, program_name, forecast_horizon_yrs,
                         target_year_label, time_index_used,
                         forecasted_enrollment, forecast_lower_95,

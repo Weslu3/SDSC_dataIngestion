@@ -36,6 +36,17 @@ except Exception:
 
 log = logging.getLogger(__name__)
 
+MAIN_DATABASE_REF = "thnrautbuolsiscfvxbc"
+
+
+def _reject_main_database(host, user, database_url):
+    """Fail closed before any connection or script can reach the main project."""
+    forbidden_values = (host or "", user or "", database_url or "")
+    if any(MAIN_DATABASE_REF in value for value in forbidden_values):
+        raise RuntimeError(
+            "Refusing to use the main SDSC database. Configure a separate test or ingestion database."
+        )
+
 
 def get_connection():
     """
@@ -47,8 +58,12 @@ def get_connection():
     if missing:
         raise ValueError(f"Missing required environment variables: {', '.join(missing)}")
 
+    host = os.getenv("SUPABASE_DB_HOST")
+    user = os.getenv("SUPABASE_DB_USER")
+    _reject_main_database(host, user, os.getenv("DATABASE_URL"))
+
     return psycopg2.connect(
-        host=os.getenv("SUPABASE_DB_HOST"),
+        host=host,
         port=int(os.getenv("SUPABASE_DB_PORT", "5432")),
         dbname=os.getenv("SUPABASE_DB_NAME", "postgres"),
         user=os.getenv("SUPABASE_DB_USER"),
@@ -64,6 +79,7 @@ def get_database_url():
     """
     url = os.getenv("DATABASE_URL")
     if url:
+        _reject_main_database(os.getenv("SUPABASE_DB_HOST"), os.getenv("SUPABASE_DB_USER"), url)
         return url
 
     user = os.getenv("SUPABASE_DB_USER")

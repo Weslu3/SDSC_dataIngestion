@@ -52,6 +52,21 @@ log = logging.getLogger(__name__)
 
 WEIGHTS = {"inquiry_volume": 1.0 / 3.0, "freshmen_rate": 1.0 / 3.0, "geographic_reach": 1.0 / 3.0}
 
+PROGRAM_ALIASES = {
+    "BS Criminology": "BS Criminology",
+    "BS Computer Science": "BS Computer Science",
+    "BS Computer Engineering": "BS Computer Engineering",
+    "BS Accountancy": "BS Accountancy",
+    "AB Psychology": "AB Psychology",
+    "BS Hospitality Management": "BS Hospitality Management",
+    "BS Nursing": "BS Nursing",
+    "BS Business Administration": "BS Business Administration",
+    "Education": "Education",
+    "BS Tourism Management": "BS Tourism Management",
+    "AB Mass Communication": "AB Mass Communication",
+}
+EXCLUDED_COURSES = {"Juris Doctor", "Master of Arts", "Midwifery"}
+
 RAW_QUERY = """
 SELECT
     course AS course,
@@ -69,6 +84,36 @@ def load_and_aggregate_inquiries(conn):
         rows = cur.fetchall()
     df = pd.DataFrame(rows)
     df["city_clean"] = df["city"].fillna("UNKNOWN").str.strip().str.upper()
+    def map_course(course):
+        label = str(course).strip().lower()
+        if "juris doctor" in label or "graduate studies" in label or "midwifery" in label:
+            return None
+        if "nursing" in label:
+            return "BS Nursing"
+        if "criminology" in label:
+            return "BS Criminology"
+        if "computer engineering" in label:
+            return "BS Computer Engineering"
+        if "computer science" in label:
+            return "BS Computer Science"
+        if "accountancy" in label:
+            return "BS Accountancy"
+        if "psychology" in label:
+            return "AB Psychology"
+        if "hospitality" in label or "hrm" in label:
+            return "BS Hospitality Management"
+        if "tourism" in label:
+            return "BS Tourism Management"
+        if "mass communication" in label:
+            return "AB Mass Communication"
+        if "business administration" in label or label.startswith("bs ba") or "bsba" in label:
+            return "BS Business Administration"
+        if "elementary education" in label or "secondary education" in label or "education" in label:
+            return "Education"
+        return None
+
+    df["course"] = df["course"].map(map_course)
+    df = df[df["course"].notna()].copy()
 
     agg_rows = []
     for course, group in df.groupby("course"):
@@ -108,6 +153,8 @@ def run_topsis(df):
 
     denom = d_best + d_worst
     result["closeness_coefficient"] = np.where(denom > 0, d_worst / denom, 0.0)
+    result["distance_to_ideal_best"] = d_best
+    result["distance_to_ideal_worst"] = d_worst
     result["rank"] = result["closeness_coefficient"].rank(ascending=False, method="min").astype(int)
     return result.sort_values(by="rank").reset_index(drop=True)
 
@@ -136,9 +183,10 @@ def main():
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                CREATE TABLE IF NOT EXISTS public.presc_topsis_course_demand_rank (
+                CREATE TABLE IF NOT EXISTS gold.presc_topsis_course_demand_rank (
                     id SERIAL PRIMARY KEY,
                     course TEXT,
+                    n_inquiries INT,
                     inquiry_volume INT,
                     freshmen_rate NUMERIC,
                     geographic_reach INT,
@@ -146,14 +194,22 @@ def main():
                     rank INT
                 );
             """)
-            cur.execute("DELETE FROM public.presc_topsis_course_demand_rank;")
+            cur.execute("DELETE FROM gold.presc_topsis_course_demand_rank;")
             for _, r in result.iterrows():
                 cur.execute("""
-                    INSERT INTO public.presc_topsis_course_demand_rank (
-                        course, inquiry_volume, freshmen_rate, geographic_reach, closeness_coefficient, rank
-                    ) VALUES (%s, %s, %s, %s, %s, %s);
-                """, (r["course"], int(r["inquiry_volume"]), round(float(r["freshmen_rate"]), 4),
-                      int(r["geographic_reach"]), round(float(r["closeness_coefficient"]), 4), int(r["rank"])))
+                    INSERT INTO gold.presc_topsis_course_demand_rank (
+                        course, n_inquiries, inquiry_volume, freshmen_rate, geographic_reach,
+                        normalized_volume, normalized_freshmen_rate, normalized_geo_reach,
+                        weighted_volume, weighted_freshmen_rate, weighted_geo_reach,
+                        distance_to_ideal_best, distance_to_ideal_worst,
+                        closeness_coefficient, rank
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+                """, (r["course"], int(r["inquiry_volume"]), int(r["inquiry_volume"]), round(float(r["freshmen_rate"]), 4),
+                          int(r["geographic_reach"]),
+                          round(float(r["norm_inquiry_volume"]), 6), round(float(r["norm_freshmen_rate"]), 6), round(float(r["norm_geographic_reach"]), 6),
+                          round(float(r["weighted_inquiry_volume"]), 6), round(float(r["weighted_freshmen_rate"]), 6), round(float(r["weighted_geographic_reach"]), 6),
+                          round(float(r["distance_to_ideal_best"]), 6), round(float(r["distance_to_ideal_worst"]), 6),
+                          round(float(r["closeness_coefficient"]), 4), int(r["rank"])))
         conn.commit()
         log.info("Wrote %d rows to presc_topsis_course_demand_rank.", len(result))
     finally:

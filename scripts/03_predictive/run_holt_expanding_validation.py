@@ -53,6 +53,18 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
+def reliability_status(mape):
+    if mape is None or mape >= 999:
+        return "Not validated"
+    if mape <= 10:
+        return "Highly Reliable"
+    if mape <= 20:
+        return "Acceptable"
+    if mape <= 50:
+        return "Review"
+    return "Unreliable"
+
+
 def holt_fit(series, alpha, beta):
     n = len(series)
     L, T, fitted = [0.0] * n, [0.0] * n, [0.0] * n
@@ -130,14 +142,18 @@ def main():
             cur.execute("""
                 SELECT dap.period_key, dap.academic_year, dap.semester, dap.period_sequence
                 FROM silver.dim_academic_period dap
-                WHERE dap.academic_year NOT IN (
-                    SELECT academic_year FROM gold.pred_baseline WHERE split_role = 'excluded_pre_break'
-                )
+                WHERE dap.academic_year BETWEEN '2022-2023' AND '2025-2026'
                 ORDER BY dap.period_sequence;
             """)
             periods = cur.fetchall()
 
-            cur.execute("SELECT program_key, program_name FROM silver.dim_program WHERE in_scope = true;")
+            cur.execute("""
+                SELECT program_key, program_name
+                FROM silver.dim_program
+                WHERE in_scope = true
+                  AND COALESCE(UPPER(program_name), '') NOT LIKE '%ECORS%'
+                  AND COALESCE(UPPER(program_name), '') NOT LIKE '%UNSPECIFIED%';
+            """)
             programs = cur.fetchall()
             in_scope_progs = {p["program_key"]: p["program_name"] for p in programs}
 
@@ -156,9 +172,19 @@ def main():
 
         for row in rows:
             pk, per_k, hc = row["program_key"], row["period_key"], row["headcount"]
-            prog_counts["COLLEGE_WIDE"][per_k] = prog_counts["COLLEGE_WIDE"].get(per_k, 0) + hc
             if pk in in_scope_progs:
                 prog_counts[pk][per_k] = hc
+
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("""
+                SELECT period_key, COUNT(DISTINCT student_key) AS headcount
+                FROM silver.fact_enrollment
+                WHERE period_key = ANY(%s)
+                GROUP BY period_key;
+            """, (usable_keys,))
+            college_rows = cur.fetchall()
+        for row in college_rows:
+            prog_counts["COLLEGE_WIDE"][row["period_key"]] = row["headcount"]
 
         series_map = {}
         for pk, data in prog_counts.items():
@@ -179,7 +205,7 @@ def main():
 
             if has_enough_data:
                 mad, mse, rmse, mape = run_expanding_window_cv(s)
-                status = "High Confidence" if mape < 10 else ("Acceptable" if mape < 20 else "Volatile")
+                status = reliability_status(mape)
             else:
                 mad = mse = rmse = mape = 999.99
                 status = "Insufficient Baseline"

@@ -102,23 +102,6 @@ def present_results():
         for _, r in gender_df.iterrows():
             print(f"    - {r['category']:<8}: {r['student_count']:,} students ({r['share_pct']}%)")
 
-        q_dec = """
-            SELECT decision_factor, COUNT(*) AS response_count,
-                   ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-            FROM silver.fact_sss_responses
-            WHERE decision_factor IS NOT NULL
-            GROUP BY decision_factor
-            ORDER BY response_count DESC;
-        """
-        dec_df = pd.read_sql_query(q_dec, conn)
-        print("\nTop Reasons for Choosing SDSC (Student Satisfaction Survey):")
-        for idx, r in dec_df.iterrows():
-            print(f"    {idx + 1}. {r['decision_factor']:<16}: {r['response_count']} responses ({r['share_pct']}%)")
-
-        print("\nKey Speaker Insight:")
-        print("  - Perfect Gender Parity: 50.9% Male vs 49.1% Female shows broad academic appeal.")
-        print("  - Institutional Anchor: 35.3% chose Location/Proximity, followed by Reputation (18.5%)")
-        print("    and Program Availability (17.6%). Over 71% of all choices stem from these 3 factors.")
 
         # =====================================================================
         # 3. WHERE STUDENTS LIVE

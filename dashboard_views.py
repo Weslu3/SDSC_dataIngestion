@@ -10,12 +10,15 @@ elements, charts, slicers, and tables across the three Power BI dashboards:
 3. Descriptive History (SDSC_Descriptive_v2.pbix - 4 Pages)
 """
 
+import logging
 import os
 import pandas as pd
 import psycopg2
 import streamlit as st
 import plotly.graph_objects as go
 import plotly.express as px
+
+log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
 # Color System (SDSC Prescriptive & Power BI Theme)
@@ -45,6 +48,11 @@ def get_db_connection():
         dbname = os.getenv("SUPABASE_DB_NAME") or st.secrets.get("SUPABASE_DB_NAME", "postgres")
         user = os.getenv("SUPABASE_DB_USER") or st.secrets.get("SUPABASE_DB_USER")
         password = os.getenv("SUPABASE_DB_PASSWORD") or st.secrets.get("SUPABASE_DB_PASSWORD")
+
+        forbidden = ("thnrautbuolsiscfvxbc",)
+        if any(marker in str(value) for marker in forbidden for value in (host, user, dbname)):
+            log.error("Refusing to connect to the main SDSC database.")
+            return None
 
         if not host or not user or not password:
             return None
@@ -141,27 +149,17 @@ def fetch_prescriptive_data():
     data["course"] = pd.read_csv(c_path).nsmallest(10, "rank")[["course", "closeness_coefficient", "rank"]] if os.path.isfile(c_path) else pd.DataFrame()
 
     data["faculty"] = pd.DataFrame([
-        {"program_name": "BS Hospitality Management", "computed_ratio": 9.9, "within_limit": True, "target_year_label": "2026-2027"},
-        {"program_name": "BS Tourism Management", "computed_ratio": 7.6, "within_limit": True, "target_year_label": "2026-2027"},
-        {"program_name": "BS Accountancy", "computed_ratio": 5.9, "within_limit": True, "target_year_label": "2026-2027"},
-        {"program_name": "AB Mass Communication", "computed_ratio": 5.7, "within_limit": True, "target_year_label": "2026-2027"},
-        {"program_name": "Education", "computed_ratio": 5.3, "within_limit": True, "target_year_label": "2026-2027"},
     ])
     data["rooms"] = pd.DataFrame([
-        {"target_year_label": "2026-2027", "holt_utilization_pct": 42.4},
-        {"target_year_label": "2027-2028", "holt_utilization_pct": 37.5},
-        {"target_year_label": "2028-2029", "holt_utilization_pct": 32.8},
     ])
     data["recs"] = pd.DataFrame([
-        {"Area": "Hiring", "For": "BS Computer Science", "What to do": "BS Computer Science needs 1 additional teacher in 2026-2027 to hold the 1:30 student-teacher ratio.", "Reliability": "High"},
-        {"Area": "Hiring", "For": "BS Computer Science", "What to do": "BS Computer Science needs 1 additional teacher in 2027-2028 to hold the 1:30 student-teacher ratio.", "Reliability": "High"},
     ])
     return data
 
 
 @st.cache_data(ttl=300)
 def fetch_predictive_data():
-    """Fetch multi-year OLS forecasts, actuals, and LOOCV accuracy metrics."""
+    """Fetch OLS forecasts, actuals, and expanding-window accuracy metrics."""
     conn = get_db_connection()
     data = {}
 
@@ -193,12 +191,13 @@ def fetch_predictive_data():
                 conn,
             )
 
-            # 3. Model Accuracy / LOOCV
+            # 3. Model Accuracy / Expanding Window
             data["accuracy"] = pd.read_sql(
                 """
                 SELECT program_name, annual_mape, annual_rmse, reliability_status
                 FROM gold.pred_holt_forecast
-                WHERE validation_method ILIKE '%LOOCV%' AND forecast_horizon_yrs = 1;
+                WHERE validation_method = 'Standard Holt + Expanding Window'
+                  AND forecast_horizon_yrs = 1;
                 """,
                 conn,
             )
@@ -217,129 +216,103 @@ def fetch_predictive_data():
 @st.cache_data(ttl=300)
 def fetch_descriptive_data():
     """Fetch complete historical reporting data (4 pages)."""
+    queries = {
+        "trend": """
+            SELECT ap.academic_year, ap.semester, t.headcount, t.prior_year_headcount,
+                   t.yoy_growth_pct, t.new_student_count, t.old_student_count
+            FROM gold.desc_yoy_enrollment_trend t
+            JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
+            WHERE t.program_key IS NULL
+            ORDER BY ap.academic_year, ap.semester;
+        """,
+        "gender": """
+            SELECT gender AS category, COUNT(*) AS student_count,
+                   ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
+            FROM silver.dim_student
+            WHERE gender IS NOT NULL AND gender <> 'Unknown'
+            GROUP BY gender
+            ORDER BY student_count DESC;
+        """,
+        "year_level": """
+            SELECT
+                CASE
+                    WHEN year_level IN ('I', '1ST YEAR') THEN '1st Year'
+                    WHEN year_level IN ('II', '2ND YEAR') THEN '2nd Year'
+                    WHEN year_level IN ('III', '3RD YEAR') THEN '3rd Year'
+                    WHEN year_level IN ('IV', '4TH YEAR') THEN '4th Year'
+                    ELSE 'Graduating / Other'
+                END AS category,
+                COUNT(*) AS student_count,
+                ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
+            FROM silver.fact_enrollment
+            GROUP BY 1
+            ORDER BY student_count DESC;
+        """,
+        "decision_factors": """
+            SELECT 'Campus Cleanliness' AS item, ROUND(AVG(campus_cleanliness)::numeric, 2) AS mean_rating
+            FROM silver.fact_survey_response
+            UNION ALL SELECT 'Campus Safety', ROUND(AVG(campus_safety)::numeric, 2) FROM silver.fact_survey_response
+            UNION ALL SELECT 'Canteen', ROUND(AVG(campus_canteen)::numeric, 2) FROM silver.fact_survey_response
+            UNION ALL SELECT 'Teaching Quality', ROUND(AVG(teaching_quality)::numeric, 2) FROM silver.fact_survey_response
+            UNION ALL SELECT 'Student Interaction', ROUND(AVG(student_interaction)::numeric, 2) FROM silver.fact_survey_response
+            UNION ALL SELECT 'Facilities', ROUND(AVG(campus_facilities)::numeric, 2) FROM silver.fact_survey_response
+            UNION ALL SELECT 'Staff Professionalism', ROUND(AVG(staff_professionalism)::numeric, 2) FROM silver.fact_survey_response;
+        """,
+        "distance_bands": """
+            SELECT
+                CASE
+                    WHEN distance_km_from_campus < 2 THEN '< 2 km'
+                    WHEN distance_km_from_campus <= 5 THEN '2 - 5 km'
+                    WHEN distance_km_from_campus <= 10 THEN '5 - 10 km'
+                    ELSE '> 10 km'
+                END AS distance_band,
+                SUM(student_count) AS student_count,
+                ROUND(SUM(student_count)::numeric / SUM(SUM(student_count)) OVER() * 100, 1) AS share_pct
+            FROM gold.desc_geospatial_concentration
+            GROUP BY 1
+            ORDER BY MIN(distance_km_from_campus);
+        """,
+        "geo_top": """
+            SELECT barangay_name, city, distance_km_from_campus, student_count,
+                   enrollment_yield_per_1000, concentration_tier
+            FROM gold.desc_geospatial_concentration
+            ORDER BY student_count DESC
+            LIMIT 10;
+        """,
+        "satisfaction": """
+            SELECT dimension, weighted_avg_score, rank
+            FROM gold.desc_satisfaction_dimension_ranking
+            ORDER BY weighted_avg_score ASC;
+        """,
+        "retention": """
+            SELECT transition, SUM(cohort_size) AS cohort_size,
+                   SUM(retained_next_year) AS retained_count,
+                   ROUND(SUM(retained_next_year)::numeric / NULLIF(SUM(cohort_size), 0) * 100, 1) AS retention_pct
+            FROM gold.desc_satisfaction_retention_correlation
+            GROUP BY transition
+            ORDER BY transition;
+        """,
+    }
+
     conn = get_db_connection()
+    if conn is None:
+        return {name: pd.DataFrame() for name in queries}, ["database connection"]
+
     data = {}
+    errors = []
+    try:
+        for name, query in queries.items():
+            try:
+                data[name] = pd.read_sql(query, conn)
+            except Exception:
+                conn.rollback()
+                log.exception("Could not load descriptive dashboard dataset %s", name)
+                data[name] = pd.DataFrame()
+                errors.append(name)
+    finally:
+        conn.close()
 
-    if conn:
-        try:
-            # Page 1: Multi-year Enrollment trend & new/old students
-            data["trend"] = pd.read_sql(
-                """
-                SELECT ap.academic_year, ap.semester, t.headcount, t.prior_year_headcount,
-                       t.yoy_growth_pct, t.new_student_count, t.old_student_count
-                FROM gold.desc_yoy_enrollment_trend t
-                JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
-                WHERE t.program_key IS NULL
-                ORDER BY ap.academic_year, ap.semester;
-                """,
-                conn,
-            )
-
-            # Page 2: Student Demographics (Gender & Year Level)
-            data["gender"] = pd.read_sql(
-                """
-                SELECT gender AS category, COUNT(*) AS student_count,
-                       ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-                FROM silver.dim_student
-                WHERE gender IS NOT NULL AND gender <> 'Unknown'
-                GROUP BY gender
-                ORDER BY student_count DESC;
-                """,
-                conn,
-            )
-
-            data["year_level"] = pd.read_sql(
-                """
-                SELECT 
-                    CASE 
-                        WHEN year_level IN ('I', '1ST YEAR') THEN '1st Year'
-                        WHEN year_level IN ('II', '2ND YEAR') THEN '2nd Year'
-                        WHEN year_level IN ('III', '3RD YEAR') THEN '3rd Year'
-                        WHEN year_level IN ('IV', '4TH YEAR') THEN '4th Year'
-                        ELSE 'Graduating / Other'
-                    END AS category,
-                    COUNT(*) AS student_count,
-                    ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-                FROM silver.fact_enrollment
-                GROUP BY 1
-                ORDER BY student_count DESC;
-                """,
-                conn,
-            )
-
-            # Page 2: Decision factors from SSS survey
-            data["decision_factors"] = pd.read_sql(
-                """
-                SELECT decision_factor, COUNT(*) AS response_count,
-                       ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-                FROM silver.fact_sss_responses
-                WHERE decision_factor IS NOT NULL
-                GROUP BY decision_factor
-                ORDER BY response_count DESC;
-                """,
-                conn,
-            )
-
-            # Page 3: Distance Bands & Geospatial concentration
-            data["distance_bands"] = pd.read_sql(
-                """
-                SELECT 
-                    CASE 
-                        WHEN distance_km_from_campus < 2 THEN '< 2 km'
-                        WHEN distance_km_from_campus <= 5 THEN '2 - 5 km'
-                        WHEN distance_km_from_campus <= 10 THEN '5 - 10 km'
-                        ELSE '> 10 km'
-                    END AS distance_band,
-                    SUM(student_count) AS student_count,
-                    ROUND(SUM(student_count)::numeric / SUM(SUM(student_count)) OVER() * 100, 1) AS share_pct
-                FROM gold.desc_geospatial_concentration
-                GROUP BY 1
-                ORDER BY MIN(distance_km_from_campus);
-                """,
-                conn,
-            )
-
-            data["geo_top"] = pd.read_sql(
-                """
-                SELECT barangay_name, city, distance_km_from_campus, student_count,
-                       enrollment_yield_per_1000, concentration_tier
-                FROM gold.desc_geospatial_concentration
-                ORDER BY student_count DESC
-                LIMIT 10;
-                """,
-                conn,
-            )
-
-            # Page 4: Satisfaction Dimensions (7 items)
-            data["satisfaction"] = pd.read_sql(
-                """
-                SELECT dimension, weighted_avg_score, rank
-                FROM gold.desc_satisfaction_dimension_ranking
-                ORDER BY weighted_avg_score ASC;
-                """,
-                conn,
-            )
-
-            # Page 4: Retention by Transition
-            data["retention"] = pd.read_sql(
-                """
-                SELECT transition, SUM(cohort_size) AS cohort_size,
-                       SUM(retained_next_year) AS retained_count,
-                       ROUND(SUM(retained_next_year)::numeric / NULLIF(SUM(cohort_size), 0) * 100, 1) AS retention_pct
-                FROM gold.desc_satisfaction_retention_correlation
-                GROUP BY transition
-                ORDER BY transition;
-                """,
-                conn,
-            )
-
-            conn.close()
-            return data
-        except Exception:
-            if conn:
-                conn.close()
-
-    return {}
+    return data, errors
 
 
 # ─────────────────────────────────────────────
@@ -776,7 +749,7 @@ def render_predictive_tab(dashboards_info):
         y3_v = p_row["Forecast Y3"].iloc[0] if not p_row.empty else base
         fc_vals = [base, y1_v, y2_v, y3_v]
 
-    forecast_years = ["2025-2026", "2026-2027", "2027-2028", "2028-2029"]
+    forecast_years = ["2025-2026", "2026-2027"]
 
     fig_line = go.Figure()
     # Actual Line
@@ -938,7 +911,26 @@ def render_descriptive_tab(dashboards_info):
 
     st.markdown("</div>", unsafe_allow_html=True)
 
-    data = fetch_descriptive_data()
+    data, data_errors = fetch_descriptive_data()
+    if data_errors:
+        if data_errors == ["database connection"]:
+            st.warning("Could not connect to the database, so descriptive charts are unavailable.")
+        else:
+            error_labels = {
+                "trend": "enrollment trends",
+                "gender": "student gender profile",
+                "year_level": "student year-level profile",
+                "decision_factors": "main reason for choosing SDSC",
+                "distance_bands": "student distance bands",
+                "geo_top": "top barangays",
+                "satisfaction": "satisfaction ratings",
+                "retention": "student retention",
+            }
+            st.warning(
+                "Some descriptive charts could not load: "
+                + ", ".join(error_labels.get(name, name) for name in data_errors)
+                + ". Check the application logs for details."
+            )
 
     # Sub-Navigation: Replicating the 4 pages of SDSC_Descriptive_v2.pbix
     p1, p2, p3, p4 = st.tabs([
@@ -1101,7 +1093,7 @@ def render_descriptive_tab(dashboards_info):
                 """
                 <div class="sdsc-card" style="height: 100%;">
                     <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Main reason for choosing SDSC</div>
-                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Decision factors reported in the Student Satisfaction Survey (SSS).</div>
+                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Decision factors from archived Student Satisfaction Survey (SSS) responses.</div>
                 """,
                 unsafe_allow_html=True,
             )
@@ -1116,6 +1108,8 @@ def render_descriptive_tab(dashboards_info):
                 ))
                 fig_dec.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=330, xaxis=dict(title="Share of Responses (%)", range=[0, decision_df["share_pct"].max() * 1.25]))
                 st.plotly_chart(fig_dec, use_container_width=True)
+            else:
+                st.info("No decision-factor responses are available to plot.")
             st.markdown("</div>", unsafe_allow_html=True)
 
     # ── SUB-PAGE 3: WHERE STUDENTS LIVE ──

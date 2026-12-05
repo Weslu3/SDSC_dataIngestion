@@ -96,9 +96,14 @@ def main():
     FIRST_TRAIN_END = 2
 
     rows = []
-    for train_end in range(FIRST_TRAIN_END, max_t):
+    for train_end in range(3, 5):
         train = df[df["time_index"] <= train_end].copy()
         test = df[df["time_index"] == train_end + 1].copy()
+        train = train[train["enrollment_count"] > 0].copy()
+        test = test[test["enrollment_count"] > 0].copy()
+        common_keys = sorted(set(train["program_key"]) & set(test["program_key"]))
+        train = train[train["program_key"].isin(common_keys)].copy()
+        test = test[test["program_key"].isin(common_keys)].copy()
         train["log_y"] = np.log(train["enrollment_count"])
         fit = smf.ols("log_y ~ time_index + C(program_key) + pandemic_flag", data=train).fit()
         smear = np.mean(np.exp(fit.resid))

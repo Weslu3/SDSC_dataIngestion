@@ -118,7 +118,7 @@ def create_sdsc_master_template(output_path: str):
     sheet_dir_data = [
         ("Student_Enrollment", "Office of the Registrar", "Student masterlist, academic programs, addresses, and demographics. Drives Descriptive, Diagnostic, and Predictive enrollment forecasting.", "Annual / Every Semester", "MANDATORY"),
         ("Faculty_Roster", "Academic Affairs / HR / Deans", "Teaching faculty headcounts per department and college. Used in Prescriptive Analytics for CHED 1:30 student-teacher ratio verification.", "Annual / Semester Start", "RECOMMENDED"),
-        ("Facilities_Rooms", "General Services / Property Custodian", "Inventory of classrooms and laboratories with seating capacities. Used in Prescriptive Analytics for the 905-seat classroom constraint.", "Annual / As Updated", "RECOMMENDED"),
+        ("Facilities_Rooms", "General Services / Property Custodian", "Inventory of classrooms and laboratories with seating capacities. Used in Prescriptive Analytics for the 785-seat classroom constraint.", "Annual / As Updated", "RECOMMENDED"),
         ("Admissions_Inquiries", "Admissions & Marketing Office", "Prospective student leads, inquiry dates, preferred programs, and referral sources. Drives inquiry-to-enrollment yield and outreach planning.", "Rolling / Annual", "OPTIONAL"),
         ("Student_Satisfaction", "Guidance Office / QA", "Student Satisfaction Survey (SSS) ratings across campus facilities, teaching quality, safety, and cleanliness. Feeds Descriptive QA dashboards.", "Annual / End of AY", "OPTIONAL"),
         ("Reference_Lists", "System Reference (Protected)", "Master lookup lists for Degree Programs, Colleges, Year Levels, Semesters, and Statuses. Powers the dropdown menus across this workbook.", "Static Reference", "SYSTEM READ-ONLY"),
@@ -468,7 +468,7 @@ def create_sdsc_master_template(output_path: str):
     ws_rooms["A1"].alignment = left_align
 
     ws_rooms.merge_cells("A2:G2")
-    ws_rooms["A2"] = "Maintained by General Services / Property Custodian. Used to compute college-wide seating capacity (905 total instructional seats) and room utilization."
+    ws_rooms["A2"] = "Maintained by General Services / Property Custodian. Used to compute college-wide seating capacity (785 total instructional seats) and room utilization."
     ws_rooms["A2"].font = subtitle_font
     ws_rooms["A2"].alignment = left_align
 
@@ -626,22 +626,27 @@ def create_sdsc_master_template(output_path: str):
     ws_sss["A2"].alignment = left_align
 
     sss_headers = [
-        ("SURVEY_ID", 14, True),
-        ("ACADEMIC_YEAR", 15, True),
         ("PROGRAM", 28, True),
+        ("ACADEMIC_PERIOD", 16, True),
         ("YEAR_LEVEL", 14, True),
-        ("TEACHING_QUALITY", 16, True),
-        ("CAMPUS_FACILITIES", 16, True),
+        ("SCHOLARSHIP", 18, True),
+        ("STUDENT_ORGANIZATION", 22, True),
+        ("STUDENT_INTERACTION", 18, True),
         ("CAMPUS_SAFETY", 16, True),
         ("CAMPUS_CLEANLINESS", 18, True),
         ("CAMPUS_CANTEEN", 16, True),
-        ("STAFF_PROFESSIONALISM", 20, True),
-        ("STUDENT_INTERACTION", 18, True),
-        ("ACADEMIC_SUPPORT", 18, True),
+        ("CAMPUS_FACILITIES", 16, True),
+        ("SUPPORT_SERVICES_EFFECTIVITY", 24, True),
+        ("SUPPORT_SERVICES_ACCESSIBILITY", 24, True),
+        ("TEACHING_QUALITY", 16, True),
         ("E_LEARNING_ACCESSIBILITY", 22, True),
         ("LIBRARY_ACCESSIBILITY", 18, True),
-        ("REFERRAL_INTENT", 16, True),
+        ("ASSESSMENTS_QUALITY", 18, True),
+        ("ACADEMIC_SUPPORT", 18, True),
+        ("STAFF_PROFESSIONALISM", 20, True),
         ("IMPROVEMENT_FEEDBACK", 32, False),
+        ("GENERAL_FEEDBACK", 32, False),
+        ("RESPONSE_TIMESTAMP", 22, True),
     ]
 
     for col_idx, (header_name, col_width, is_req) in enumerate(sss_headers, start=1):

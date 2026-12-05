@@ -3,7 +3,7 @@ run_ip_solver.py
 
 Constraint Validation & Integer Programming (IP) Optimization.
 1. Evaluates student-teacher ratio (1:30 CHED limit) per program across 3 horizons.
-2. Evaluates classroom seat utilization (905 seats) college-wide.
+2. Evaluates classroom seat utilization (785 seats) college-wide.
 3. Solves Mixed Integer Linear Program (MILP via HiGHS solver) allocating intake quota
    weighted by TOPSIS closeness coefficients (W_g).
 4. Upserts results into:
@@ -62,32 +62,32 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 RATIO_LIMIT = 30
-TOTAL_SEATS = 905
+TOTAL_SEATS = 785
 UTIL_OK = 80
 UTIL_WARN = 100
 OLS_DIVERGE_THRESH = 15.0
 
 DEPT_TO_PROGRAMS = {
-    "College of Health-Related Courses": [
+    "Health-Related Courses": [
         "BS Nursing", "Bachelor of Science in Nursing", "BSN",
     ],
-    "College of Criminal Justice": [
+    "Criminal Justice": [
         "BS Criminology", "Bachelor of Science in Criminology", "BSCrim",
     ],
-    "College of Arts, Sciences, and Education": [
+    "Arts, Sciences and Education": [
         "AB Psychology", "Bachelor of Arts in Psychology", "Education",
         "Teacher Education", "Bachelor in Elementary Education",
         "Bachelor in Secondary Education", "Bachelor of Elementary Education",
         "Bachelor of Secondary Education", "BEEd", "BSEd",
         "AB Mass Communication", "Bachelor of Arts in Mass Communication", "BA Mass Communication",
     ],
-    "College of Accountancy, Business, Hospitality and Tourism Management": [
+    "Accountancy, Business, Hospitality and Tourism Management": [
         "BS Business Administration", "Bachelor of Science in Business Administration", "BSBA",
         "BS Hospitality Management", "Bachelor of Science in Hospitality Management", "BSHM",
         "BS Tourism Management", "Bachelor of Science in Tourism Management", "BSTM",
         "BS Accountancy", "Bachelor of Science in Accountancy", "BSA",
     ],
-    "College of Engineering and Computer-Related Studies": [
+    "Engineering and Computer-Related Studies": [
         "BS Computer Science", "Bachelor of Science in Computer Science", "BSCS",
         "BS Computer Engineering", "Bachelor of Science in Computer Engineering", "BSCpE",
         "ECORS (unspecified program)",
@@ -102,6 +102,27 @@ def util_status(pct: float) -> str:
     if pct < UTIL_WARN:
         return "Warning"
     return "Halt Intake"
+
+
+def normalize_department(name):
+    if not isinstance(name, str):
+        return name
+    normalized = name.strip()
+    normalized = normalized.replace(", and", " and").replace(",and", " and")
+    normalized = normalized.replace("College of ", "")
+    aliases = {
+        "Health-Related Courses": "Health-Related Courses",
+        "Criminal Justice": "Criminal Justice",
+        "Arts, Sciences and Education": "Arts, Sciences and Education",
+        "Arts, Sciences, and Education": "Arts, Sciences and Education",
+        "Accountancy, Business, Hospitality and Tourism Management":
+            "Accountancy, Business, Hospitality and Tourism Management",
+        "Accountancy, Business, Hospitality, and Tourism Management":
+            "Accountancy, Business, Hospitality and Tourism Management",
+        "Engineering and Computer-Related Studies": "Engineering and Computer-Related Studies",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized
 
 
 def ensure_tables(conn):
@@ -190,13 +211,11 @@ def main():
         # 1. Faculty counts
         log.info("[1/5] Loading faculty counts from silver.faculty_cleaned...")
         fac_df = pd.read_sql_query("SELECT * FROM silver.faculty_cleaned;", conn)
+        fac_df["department_normalized"] = fac_df["DEPARTMENT"].map(normalize_department)
         dept_teachers = (
-            fac_df.groupby("DEPARTMENT")["EMPLOYEE_ID"].count()
+            fac_df.groupby("department_normalized")["EMPLOYEE_ID"].count()
             .rename("teacher_count").to_dict()
         )
-        for d, n in list(dept_teachers.items()):
-            dept_teachers[d.replace(", and", " and")] = n
-            dept_teachers[d.replace(" and", ", and")] = n
 
         # 2. Program capacity inputs
         log.info("[2/5] Loading program capacity inputs from gold.presc_program_capacity_input...")
@@ -209,6 +228,7 @@ def main():
         p1_cw = pd.read_sql_query("""
             SELECT * FROM gold.presc_program_capacity_input
             WHERE is_college_wide = true AND has_forecast = true
+              AND forecast_horizon_yrs = 1
             ORDER BY forecast_horizon_yrs;
         """, conn)
 
@@ -217,7 +237,7 @@ def main():
         ols_df = pd.read_sql_query("""
             SELECT program_name, forecast_horizon_yrs, forecasted_enrollment,
                    forecast_lower_95, forecast_upper_95
-            FROM pred_ols_forecast
+            FROM gold.pred_ols_forecast
             ORDER BY program_name, forecast_horizon_yrs;
         """, conn)
         ols_lkp = {
@@ -234,7 +254,7 @@ def main():
         topsis_df = pd.read_sql_query("""
             SELECT geography_key, barangay_name, city, enrollment_yield,
                    distance_km_from_campus, closeness_coefficient, rank
-            FROM presc_topsis_barangay_rank
+            FROM gold.presc_topsis_barangay_rank
             ORDER BY rank;
         """, conn)
         mean_wg = float(topsis_df["closeness_coefficient"].mean()) if not topsis_df.empty else 0.5
@@ -242,48 +262,41 @@ def main():
 
         computed_at = datetime.now(timezone.utc).isoformat()
 
-        # ── TABLE 1: Per-Program Student-Teacher Ratio ───────────────────────────
+        # ── TABLE 1: Per-College Student-Teacher Ratio ──────────────────────────
         ratio_rows = []
-        for _, row in p1_df.iterrows():
-            prog = row["program_name"]
-            dept = row.get("department") or PROGRAM_TO_DEPT.get(prog, "Unknown")
-            horizon = int(row["forecast_horizon_yrs"])
-            yr_lbl = row["target_year_label"]
-
-            actual = row.get("actual_1st_sem_latest")
-            holt_1st = float(row["projected_enrollment_1st_sem"])
-            holt_2nd = float(row.get("projected_enrollment_2nd_sem") or holt_1st)
-
-            ols_r = ols_lkp.get((prog, horizon))
-            ols_1st = float(ols_r["forecasted_enrollment"]) if ols_r else None
-            ols_lo = float(ols_r["forecast_lower_95"]) if ols_r else None
-            ols_hi = float(ols_r["forecast_upper_95"]) if ols_r else None
-
-            divg = round(abs(holt_1st - ols_1st) / holt_1st * 100, 1) if (ols_1st and holt_1st) else None
-            divg_flg = (divg > OLS_DIVERGE_THRESH) if divg is not None else False
-
-            teachers = dept_teachers.get(dept)
-            if teachers and teachers > 0:
-                ratio = holt_1st / teachers
-                within = ratio <= RATIO_LIMIT
-                gap = max(0, math.ceil(holt_1st / RATIO_LIMIT) - teachers)
-                hire = not within
-            else:
-                ratio = within = gap = hire = None
-
+        p1_df = p1_df.copy()
+        p1_df["department"] = p1_df["program_name"].map(
+            lambda prog: normalize_department(PROGRAM_TO_DEPT.get(prog, "Unknown"))
+        )
+        horizon_df = p1_df[p1_df["forecast_horizon_yrs"] == 1].copy()
+        for dept, dept_rows in horizon_df.groupby("department"):
+            holt_1st = sum(math.ceil(float(v)) for v in dept_rows["projected_enrollment_1st_sem"])
+            holt_2nd = sum(math.ceil(float(v)) for v in dept_rows["projected_enrollment_2nd_sem"])
+            teachers = int(dept_teachers.get(dept, 0))
+            ratio = holt_1st / teachers if teachers else None
+            gap = max(0, math.ceil(holt_1st / RATIO_LIMIT) - teachers) if teachers else None
             ratio_rows.append({
-                "program_name": prog, "department": dept, "target_year_label": yr_lbl,
-                "forecast_horizon_yrs": horizon,
-                "actual_latest_1st_sem": int(actual) if actual is not None and pd.notna(actual) else None,
-                "holt_projected_1st_sem": round(holt_1st, 2), "holt_projected_2nd_sem": round(holt_2nd, 2),
-                "ols_projected_1st_sem": round(ols_1st, 2) if ols_1st else None,
-                "ols_lower_95": round(ols_lo, 2) if ols_lo else None,
-                "ols_upper_95": round(ols_hi, 2) if ols_hi else None,
-                "ols_divergence_pct": divg, "ols_divergence_flagged": divg_flg,
-                "teacher_count": teachers, "computed_ratio": round(ratio, 2) if ratio else None,
-                "ratio_limit": RATIO_LIMIT, "within_limit": within, "teacher_gap": gap,
-                "hiring_trigger": hire, "data_source_forecast": "presc_program_capacity_input",
-                "data_source_faculty": "faculty_cleaned", "primary_model": "Holt's Linear",
+                "program_name": dept,
+                "department": dept,
+                "target_year_label": "2026-2027",
+                "forecast_horizon_yrs": 1,
+                "actual_latest_1st_sem": None,
+                "holt_projected_1st_sem": holt_1st,
+                "holt_projected_2nd_sem": holt_2nd,
+                "ols_projected_1st_sem": None,
+                "ols_lower_95": None,
+                "ols_upper_95": None,
+                "ols_divergence_pct": None,
+                "ols_divergence_flagged": False,
+                "teacher_count": teachers,
+                "computed_ratio": round(ratio, 2) if ratio is not None else None,
+                "ratio_limit": RATIO_LIMIT,
+                "within_limit": ratio is not None and ratio <= RATIO_LIMIT,
+                "teacher_gap": gap,
+                "hiring_trigger": gap is not None and gap > 0,
+                "data_source_forecast": "presc_program_capacity_input",
+                "data_source_faculty": "faculty_cleaned",
+                "primary_model": "Holt's Linear",
                 "computed_at": computed_at,
             })
 
@@ -339,13 +352,7 @@ def main():
 
             bounds = []
             for p, u in zip(programs, ub):
-                d = PROGRAM_TO_DEPT.get(p, "?")
-                t = dept_teachers.get(d, 0)
-                cap = RATIO_LIMIT * t if t > 0 else 0
-                dem = dept_demands.get(d, 0)
-                ratio = min(1.0, cap / dem) if dem > 0 else 1.0
-                lb = max(1, math.floor(u * ratio * 0.8)) if u > 0 else 0
-                bounds.append((min(lb, u), u))
+                bounds.append((0, u))
 
             integrality = [1] * n
             result = linprog(c_obj, A_ub=A_ub, b_ub=b_ub, bounds=bounds,

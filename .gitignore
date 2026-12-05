@@ -7,6 +7,9 @@
 .env.*.local
 .streamlit/secrets.toml
 
+# Personal and generated data; never commit or upload these files
+data/
+
 # ─────────────────────────────────────────────
 # Virtual Environment
 # ─────────────────────────────────────────────

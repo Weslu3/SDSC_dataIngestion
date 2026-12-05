@@ -4,7 +4,7 @@ app.py
 SDSC Enrollment Analytics System — the operational front-end for the
 capstone's Action Feedback Loop (manuscript §1.5.2): lets an administrator
 upload the once-a-year registrar Excel export, runs the full analytics
-pipeline (ETL -> Descriptive -> Diagnostic -> Predictive -> Prescriptive),
+pipeline (ETL -> Descriptive -> Predictive -> Prescriptive),
 writes results to Supabase, and displays the Power BI dashboard in one
 place.
 
@@ -401,6 +401,9 @@ if page == "Run Pipeline":
     st.markdown("</div>", unsafe_allow_html=True)
 
     if uploaded_file is not None and academic_year_label:
+        if uploaded_file.name.upper().startswith("TEST_"):
+            st.error("TEST_ files are prohibited from pipeline uploads.")
+            st.stop()
         if st.button("Run Full Pipeline", type="primary", use_container_width=True):
             progress_bar = st.progress(0, text="Starting pipeline execution...")
             log_area = st.empty()
@@ -497,7 +500,7 @@ elif page == "Dashboard":
             "desc": (
                 "Forecasting tier predicting enrollment trajectories: combines Holt's Linear "
                 "exponential smoothing (trend-adjusted) and Ordinary Least Squares (OLS) multi-year "
-                "regression, validated via Leave-One-Out Cross-Validation (LOOCV) with MAPE & RMSE metrics."
+                "regression, validated via expanding-window cross-validation with MAE, RMSE and MAPE metrics."
             ),
             "preview_img": None,
             "pages": ["Enrollment Outlook", "Validation Summary"],

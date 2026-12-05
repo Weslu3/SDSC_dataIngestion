@@ -89,13 +89,13 @@ def main():
     # 3. Analytics & Marts Check
     print("\n[3] ANALYTICS & OPTIMIZATION MARTS (Gold & Public Schemas)")
     mart_queries = [
-        ("public.desc_categorical_distribution", "Category Distributions", "SELECT COUNT(*), MAX(generated_at) FROM public.desc_categorical_distribution;"),
+        ("gold.desc_categorical_distribution", "Category Distributions", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_categorical_distribution;"),
         ("gold.desc_yoy_enrollment_trend", "YoY Trend Calculations", "SELECT COUNT(*), MAX(computed_at) FROM gold.desc_yoy_enrollment_trend;"),
         ("gold.desc_distance_yield_correlation", "Diagnostic Spearman Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_distance_yield_correlation;"),
         ("gold.desc_city_program_association", "Diagnostic Chi-Square Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_city_program_association;"),
         ("gold.pred_holt_forecast", "Holt's Linear Projections", "SELECT COUNT(*), MAX(run_timestamp) FROM gold.pred_holt_forecast;"),
-        ("public.pred_ols_forecast", "OLS Regression Forecasts", "SELECT COUNT(*), NULL FROM public.pred_ols_forecast;"),
-        ("public.presc_topsis_barangay_rank", "TOPSIS Barangay Rankings", "SELECT COUNT(*), NULL FROM public.presc_topsis_barangay_rank;"),
+        ("gold.pred_ols_forecast", "OLS Regression Forecasts", "SELECT COUNT(*), NULL FROM gold.pred_ols_forecast;"),
+        ("gold.presc_topsis_barangay_rank", "TOPSIS Barangay Rankings", "SELECT COUNT(*), NULL FROM gold.presc_topsis_barangay_rank;"),
         ("gold.presc_ip_quota", "IP Quota Allocations", "SELECT COUNT(*), MAX(computed_at) FROM gold.presc_ip_quota;"),
     ]
     for tbl, label, sql in mart_queries:

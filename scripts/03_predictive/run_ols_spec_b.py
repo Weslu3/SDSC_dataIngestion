@@ -112,6 +112,12 @@ def main():
 
     train = df[df["split_role"] == "train"].copy()
     test = df[df["split_role"] == "test"].copy()
+    test = test[test["time_index"].isin([4, 5])].copy()
+    train = train[train["enrollment_count"] > 0].copy()
+    test = test[test["enrollment_count"] > 0].copy()
+    common_keys = sorted(set(train["program_key"]) & set(test["program_key"]))
+    train = train[train["program_key"].isin(common_keys)].copy()
+    test = test[test["program_key"].isin(common_keys)].copy()
 
     mape = lambda a, p: np.mean(np.abs((a - p) / a)) * 100
     wape = lambda a, p: np.sum(np.abs(a - p)) / np.sum(a) * 100

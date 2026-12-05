@@ -2,7 +2,7 @@
 
 The operational front-end and orchestrator for the **SDSC Prescriptive Enrollment Growth Management System** (Capstone Project). 
 
-This application provides an end-to-end Action Feedback Loop: allowing administrators to ingest annual registrar enrollment data, trigger the multi-layer analytics pipeline (ETL → Descriptive → Diagnostic → Predictive → Prescriptive), update Supabase warehouse tables, and embed the Power BI reporting dashboard in a unified interface.
+This application provides an end-to-end Action Feedback Loop: allowing administrators to ingest annual registrar enrollment data, trigger the analytics pipeline (ETL → Descriptive → Predictive → Prescriptive), update test/ingestion warehouse tables, and embed the Power BI reporting dashboard in a unified interface.
 
 ---
 
@@ -30,12 +30,12 @@ This application provides an end-to-end Action Feedback Loop: allowing administr
                                  │
                                  ▼
    ┌───────────────────────────────────────────────────────────┐
-   │ 5. Diagnostic Analytics (Spearman & Chi-Square/Cramer's V)│
+   │ 5. Descriptive Analytics (Spearman & Chi-Square/Cramer's V)│
    └─────────────────────────────┬─────────────────────────────┘
                                  │
                                  ▼
    ┌───────────────────────────────────────────────────────────┐
-   │ 6 & 7. Predictive Modeling (Holt's Linear & OLS LOOCV)    │
+   │ 6 & 7. Predictive Modeling (Holt & OLS Expanding Window)  │
    └─────────────────────────────┬─────────────────────────────┘
                                  │
                                  ▼
@@ -81,7 +81,7 @@ SDSC_dataIngestion/
 │   │   ├── desc_yoy_enrollment_trend.sql
 │   │   └── run_descriptive_analysis.py
 │   │
-│   ├── 02_diagnostic/         # Diagnostic correlation & statistical association
+│   ├── 02_diagnostic/         # Archived diagnostic scripts; active analyses run under 01_descriptive
 │   │   ├── run_spearman_correlation.py
 │   │   └── run_chisquare_cramersv.py
 │   │
