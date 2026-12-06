@@ -116,7 +116,7 @@ def create_sdsc_master_template(output_path: str):
         cell.border = header_border
 
     sheet_dir_data = [
-        ("Student_Enrollment", "Office of the Registrar", "Student masterlist, academic programs, addresses, and demographics. Drives Descriptive, Diagnostic, and Predictive enrollment forecasting.", "Annual / Every Semester", "MANDATORY"),
+        ("Student_Enrollment", "Office of the Registrar", "Student masterlist, academic programs, addresses, and demographics. Drives Descriptive and Predictive enrollment forecasting.", "Annual / Every Semester", "MANDATORY"),
         ("Faculty_Roster", "Academic Affairs / HR / Deans", "Teaching faculty headcounts per department and college. Used in Prescriptive Analytics for CHED 1:30 student-teacher ratio verification.", "Annual / Semester Start", "RECOMMENDED"),
         ("Facilities_Rooms", "General Services / Property Custodian", "Inventory of classrooms and laboratories with seating capacities. Used in Prescriptive Analytics for the 785-seat classroom constraint.", "Annual / As Updated", "RECOMMENDED"),
         ("Admissions_Inquiries", "Admissions & Marketing Office", "Prospective student leads, inquiry dates, preferred programs, and referral sources. Drives inquiry-to-enrollment yield and outreach planning.", "Rolling / Annual", "OPTIONAL"),

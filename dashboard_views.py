@@ -35,6 +35,7 @@ COLOR_LIGHT_BG = "#F8FAFC"
 COLOR_BORDER = "#E2E8F0"
 MAIN_DATABASE_REF = "thnrautbuolsiscfvxbc"
 DASHBOARD_DB_SETTINGS = (
+    "DASHBOARD_DB_URL",
     "DASHBOARD_DB_PROJECT_REF",
     "DASHBOARD_DB_HOST",
     "DASHBOARD_DB_PORT",
@@ -85,6 +86,7 @@ def get_db_connection():
     production_mode = is_production_dashboard_mode()
     prefix = "DASHBOARD_DB_" if production_mode else "SUPABASE_DB_"
     setting_names = {
+        "url": "DASHBOARD_DB_URL",
         "host": f"{prefix}HOST",
         "port": f"{prefix}PORT",
         "dbname": f"{prefix}NAME",
@@ -97,15 +99,19 @@ def get_db_connection():
         project_ref = _setting("DASHBOARD_DB_PROJECT_REF")
         if project_ref != MAIN_DATABASE_REF:
             raise RuntimeError("DASHBOARD_DB_PROJECT_REF must identify the approved production project.")
-        missing = [
-            setting_names[key]
-            for key in ("host", "user", "password")
-            if not values[key]
-        ]
-        if missing:
-            raise RuntimeError(f"Missing production dashboard settings: {', '.join(missing)}")
-        if MAIN_DATABASE_REF not in str(values["host"]) and MAIN_DATABASE_REF not in str(values["user"]):
-            raise RuntimeError("Production dashboard host or user does not match the approved project.")
+        if values["url"]:
+            if MAIN_DATABASE_REF not in str(values["url"]):
+                raise RuntimeError("Production dashboard URL does not match the approved project.")
+        else:
+            missing = [
+                setting_names[key]
+                for key in ("host", "user", "password")
+                if not values[key]
+            ]
+            if missing:
+                raise RuntimeError(f"Missing production dashboard settings: {', '.join(missing)}")
+            if MAIN_DATABASE_REF not in str(values["host"]) and MAIN_DATABASE_REF not in str(values["user"]):
+                raise RuntimeError("Production dashboard host or user does not match the approved project.")
     else:
         missing = [setting_names[key] for key in ("host", "user", "password") if not values[key]]
         if missing:
@@ -120,16 +126,22 @@ def get_db_connection():
 
     conn = None
     try:
-        conn = psycopg2.connect(
-            host=values["host"],
-            port=values["port"] or 5432,
-            dbname=values["dbname"] or "postgres",
-            user=values["user"],
-            password=values["password"],
+        connect_kwargs = dict(
             connect_timeout=8,
             sslmode="require",
             options=options,
         )
+        if production_mode and values["url"]:
+            conn = psycopg2.connect(values["url"], **connect_kwargs)
+        else:
+            conn = psycopg2.connect(
+                host=values["host"],
+                port=values["port"] or 5432,
+                dbname=values["dbname"] or "postgres",
+                user=values["user"],
+                password=values["password"],
+                **connect_kwargs,
+            )
         if production_mode:
             conn.set_session(readonly=True, autocommit=False)
             with conn.cursor() as cursor:
@@ -157,42 +169,48 @@ def fetch_prescriptive_data(_cache_key):
 
     if conn:
         try:
+            reporting = is_production_dashboard_mode() and _use_reporting_views()
+            faculty_table = "dashboard.pbi_presc_faculty" if reporting else "gold.presc_constraint_check_faculty"
+            rooms_table = "dashboard.pbi_presc_rooms" if reporting else "gold.presc_constraint_check_rooms"
+            barangay_table = "dashboard.pbi_presc_topsis_barangay" if reporting else "gold.presc_topsis_barangay_rank"
+            course_table = "dashboard.pbi_presc_topsis_course" if reporting else "gold.presc_topsis_course_demand_rank"
+            recommendations_table = "dashboard.pbi_presc_recommendations" if reporting else "gold.prescriptive_recommendations"
             data["faculty"] = pd.read_sql(
-                """
+                f"""
                 SELECT program_name, computed_ratio, ratio_limit, within_limit, teacher_gap, target_year_label
-                FROM gold.presc_constraint_check_faculty
+                FROM {faculty_table}
                 ORDER BY computed_ratio DESC;
                 """,
                 conn,
             )
             data["rooms"] = pd.read_sql(
-                """
+                f"""
                 SELECT target_year_label, holt_utilization_pct, total_classroom_seats, holt_projected_college_wide_1st_sem
-                FROM gold.presc_constraint_check_rooms
+                FROM {rooms_table}
                 ORDER BY target_year_label;
                 """,
                 conn,
             )
             data["barangay"] = pd.read_sql(
-                """
+                f"""
                 SELECT barangay_name, city, closeness_coefficient, rank
-                FROM gold.presc_topsis_barangay_rank
+                FROM {barangay_table}
                 ORDER BY rank ASC
                 LIMIT 10;
                 """,
                 conn,
             )
             data["course"] = pd.read_sql(
-                """
+                f"""
                 SELECT course, closeness_coefficient, rank
-                FROM gold.presc_topsis_course_demand_rank
+                FROM {course_table}
                 ORDER BY rank ASC
                 LIMIT 10;
                 """,
                 conn,
             )
             data["recs"] = pd.read_sql(
-                """
+                f"""
                 SELECT 
                     CASE 
                         WHEN recommendation_type ILIKE '%hiring%' THEN 'Hiring'
@@ -206,7 +224,7 @@ def fetch_prescriptive_data(_cache_key):
                         WHEN confidence_flag ILIKE '%Moderate%' THEN 'Moderate'
                         ELSE 'Standard'
                     END AS "Reliability"
-                FROM gold.prescriptive_recommendations
+                FROM {recommendations_table}
                 ORDER BY priority_rank NULLS LAST, target_year_label;
                 """,
                 conn,
@@ -263,12 +281,15 @@ def fetch_predictive_data(_cache_key):
 
     if conn:
         try:
+            reporting = is_production_dashboard_mode() and _use_reporting_views()
+            holt_table = "dashboard.pbi_pred_holt_forecast" if reporting else "gold.pred_holt_forecast"
             # 1. Multi-year OLS Program forecasts
             data["ols"] = pd.read_sql(
-                """
+                f"""
                 SELECT program_name, forecast_horizon_yrs, target_year_label,
                        forecasted_enrollment, forecast_lower_95, forecast_upper_95
                 FROM gold.pred_ols_forecast
+                WHERE forecast_horizon_yrs = 1
                 ORDER BY forecast_horizon_yrs, program_name;
                 """,
                 conn,
@@ -279,9 +300,19 @@ def fetch_predictive_data(_cache_key):
 
             # 3. Model Accuracy / Expanding Window
             data["accuracy"] = pd.read_sql(
-                """
+                f"""
                 SELECT program_name, annual_mape, annual_rmse, reliability_status
-                FROM gold.pred_holt_forecast
+                FROM {holt_table}
+                WHERE validation_method = 'Standard Holt + Expanding Window'
+                  AND forecast_horizon_yrs = 1;
+                """,
+                conn,
+            )
+            data["holt"] = pd.read_sql(
+                f"""
+                SELECT program_name, forecast_horizon_yrs, target_year_label,
+                       forecast_1st_sem, forecast_2nd_sem, forecasted_total
+                FROM {holt_table}
                 WHERE validation_method = 'Standard Holt + Expanding Window'
                   AND forecast_horizon_yrs = 1;
                 """,
@@ -324,6 +355,8 @@ def _predictive_data_ready(data):
     return (
         not data["ols"].empty
         and not data["actuals"].empty
+        and "holt" in data
+        and not data["holt"].empty
         and all(columns.issubset(data[name].columns) for name, columns in required_columns.items())
     )
 
@@ -535,7 +568,7 @@ def render_prescriptive_tab(dashboards_info):
     top_course = escape(str(top_course))
     if production_mode:
         hiring_triggers = (
-            f"{int(data['faculty']['within_limit'].eq(False).sum())} Programs"
+            f"{int(data['faculty']['within_limit'].eq(False).sum())} Colleges"
             if not data["faculty"].empty else "No production result"
         )
         if data["rooms"].empty:
@@ -544,7 +577,7 @@ def render_prescriptive_tab(dashboards_info):
             latest_room = data["rooms"].sort_values("target_year_label").iloc[-1]
             classroom_use = f"{latest_room['holt_utilization_pct']:.1f}%"
     else:
-        hiring_triggers = "3 Programs"
+        hiring_triggers = "3 Colleges"
         classroom_use = "OK"
 
     st.markdown(
@@ -572,12 +605,15 @@ def render_prescriptive_tab(dashboards_info):
     )
 
     # Slicer / Filter Row
-    col_filter, col_dummy = st.columns([2, 4])
-    with col_filter:
-        years_avail = ["All"]
-        if not data["faculty"].empty and "target_year_label" in data["faculty"].columns:
-            years_avail.extend(sorted(data["faculty"]["target_year_label"].dropna().unique()))
-        selected_year = st.selectbox("Target Year", years_avail, index=0)
+    target_year = "2026-2027"
+    if production_mode:
+        st.caption(f"Target Year: {target_year}")
+        selected_year = target_year
+    else:
+        col_filter, col_dummy = st.columns([2, 4])
+        with col_filter:
+            years_avail = ["2026-2027"]
+            selected_year = st.selectbox("Target Year", years_avail, index=0)
 
     # Filter Faculty data if specific year chosen
     faculty_df = data["faculty"]
@@ -591,8 +627,8 @@ def render_prescriptive_tab(dashboards_info):
         st.markdown(
             """
             <div class="sdsc-card" style="height: 100%;">
-                <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Projected students per teacher, by program</div>
-                <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Limit is 1:30 students per teacher. Highest projected ratio per program.</div>
+                <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Projected students per teacher, by college</div>
+                <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Limit is 1:30 students per teacher. Highest projected ratio per college.</div>
             """,
             unsafe_allow_html=True,
         )
@@ -758,6 +794,31 @@ def render_prescriptive_tab(dashboards_info):
         unsafe_allow_html=True,
     )
     recs_df = data["recs"]
+    if recs_df.empty and production_mode and not faculty_df.empty:
+        hiring_rows = faculty_df[
+            faculty_df["within_limit"].fillna(True).eq(False)
+        ] if "within_limit" in faculty_df.columns else faculty_df.iloc[0:0]
+        if not hiring_rows.empty:
+            recs_df = pd.DataFrame([
+                {
+                    "Area": "Hiring",
+                    "For": str(row["program_name"]),
+                    "What to do": f"Hire {int(row['teacher_gap'])} ({float(row['computed_ratio']):.2f} students per teacher)",
+                    "Reliability": "High",
+                }
+                for _, row in hiring_rows.iterrows()
+            ])
+        if not data["rooms"].empty:
+            latest_room = data["rooms"].sort_values("target_year_label").iloc[-1]
+            recs_df = pd.concat([
+                recs_df,
+                pd.DataFrame([{
+                    "Area": "Facilities",
+                    "For": "Classrooms",
+                    "What to do": f"OK, {float(latest_room['holt_utilization_pct']):.2f}% of 785 seats (1st sem)",
+                    "Reliability": "High",
+                }]),
+            ], ignore_index=True)
     if not recs_df.empty:
         st.dataframe(
             recs_df,
@@ -772,7 +833,15 @@ def render_prescriptive_tab(dashboards_info):
         )
     else:
         if production_mode:
-            st.info("No production recommendations are available.")
+            has_hiring_trigger = (
+                not faculty_df.empty
+                and "within_limit" in faculty_df.columns
+                and faculty_df["within_limit"].fillna(True).eq(False).any()
+            )
+            if has_hiring_trigger:
+                st.info("Hiring interventions are required; the recommendation register is unavailable.")
+            else:
+                st.info("No urgent interventions required.")
         else:
             st.info("All capacity constraints currently satisfied. No urgent interventions required.")
     st.markdown("</div>", unsafe_allow_html=True)
@@ -785,6 +854,7 @@ def _render_production_predictive_data(data):
     ols_df = data["ols"].copy()
     actuals = data["actuals"].copy()
     accuracy = data["accuracy"].copy()
+    holt = data.get("holt", pd.DataFrame()).copy()
 
     if ols_df.empty or actuals.empty:
         st.error("Production actuals or forecasts are empty; refusing to display placeholder values.")
@@ -878,8 +948,13 @@ def _render_production_predictive_data(data):
     final_forecast_label = escape(forecast_labels[last_horizon])
     top_program_display = escape(str(top_program))
     current_total = int(round(float(actual_now["College-Wide"])))
-    first_forecast = int(college_row[f"Forecast Y{first_horizon}"].iloc[0])
-    final_forecast = int(college_row[f"Forecast Y{last_horizon}"].iloc[0])
+    college_holt = holt[holt["program_name"] == "College-Wide"]
+    if college_holt.empty:
+        st.error("Production Holt forecast is unavailable.")
+        return
+    first_forecast = int(round(float(college_holt["forecast_1st_sem"].iloc[0])))
+    second_forecast = int(round(float(college_holt["forecast_2nd_sem"].iloc[0])))
+    final_forecast = int(round(float(college_holt["forecasted_total"].iloc[0])))
     review_count = int((matrix_df["Status"] == "Review").sum())
 
     st.markdown(
@@ -890,12 +965,16 @@ def _render_production_predictive_data(data):
                 <div style="font-size: 1.4rem; font-weight: 800; color: #1E293B;">{current_total}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
-                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Forecast ({first_forecast_label})</div>
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">1st Semester Forecast ({first_forecast_label})</div>
                 <div style="font-size: 1.4rem; font-weight: 800; color: #164E2E;">{first_forecast}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
-                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Final Forecast ({final_forecast_label})</div>
-                <div style="font-size: 1.4rem; font-weight: 800; color: #3F3A8C;">{final_forecast}</div>
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">2nd Semester Forecast ({first_forecast_label})</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #3F3A8C;">{second_forecast}</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Annual Forecast ({final_forecast_label})</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #164E2E;">{final_forecast}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
                 <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Programs to Review</div>
@@ -1072,9 +1151,7 @@ def render_predictive_tab(dashboards_info):
         sub_ols = ols_df[ols_df["program_name"] == prog]
         act_now = actual_now_map.get(prog, 30)
         y1 = float(sub_ols[sub_ols["forecast_horizon_yrs"] == 1]["forecasted_enrollment"].iloc[0]) if not sub_ols[sub_ols["forecast_horizon_yrs"] == 1].empty else act_now
-        y2 = float(sub_ols[sub_ols["forecast_horizon_yrs"] == 2]["forecasted_enrollment"].iloc[0]) if not sub_ols[sub_ols["forecast_horizon_yrs"] == 2].empty else y1
-        y3 = float(sub_ols[sub_ols["forecast_horizon_yrs"] == 3]["forecasted_enrollment"].iloc[0]) if not sub_ols[sub_ols["forecast_horizon_yrs"] == 3].empty else y2
-        chg = round(y3 - act_now, 1)
+        chg = round(y1 - act_now, 1)
         chg_pct = round((chg / act_now) * 100, 1) if act_now > 0 else 0.0
 
         # Status
@@ -1085,8 +1162,6 @@ def render_predictive_tab(dashboards_info):
             "Program": prog,
             "Actual Now": int(act_now),
             "Forecast Y1": int(round(y1)),
-            "Forecast Y2": int(round(y2)),
-            "Forecast Y3": int(round(y3)),
             "Change": chg,
             "Change %": f"{chg_pct:+.1f}%",
             "Status": status,
@@ -1095,7 +1170,7 @@ def render_predictive_tab(dashboards_info):
 
     # Top 5 Headline Cards matching Power BI Enrollment Outlook
     c_y1 = matrix_df[matrix_df["Program"] == "College-Wide"]["Forecast Y1"].iloc[0] if not matrix_df.empty else 420
-    c_y3 = matrix_df[matrix_df["Program"] == "College-Wide"]["Forecast Y3"].iloc[0] if not matrix_df.empty else 390
+    c_y3 = c_y1
     review_count = len(matrix_df[(matrix_df["Status"] == "Review") & (matrix_df["Program"] != "College-Wide")])
 
     st.markdown(
@@ -1110,7 +1185,7 @@ def render_predictive_tab(dashboards_info):
                 <div style="font-size: 1.4rem; font-weight: 800; color: #164E2E;">{c_y1}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
-                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Forecast Y3 (2028-29)</div>
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Forecast AY 2026-2027</div>
                 <div style="font-size: 1.4rem; font-weight: 800; color: #3F3A8C;">{c_y3}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
@@ -1147,16 +1222,14 @@ def render_predictive_tab(dashboards_info):
     historical_years = ["2020-2021", "2021-2022", "2022-2023", "2023-2024", "2024-2025", "2025-2026"]
     if selected_prog == "College-Wide":
         hist_vals = [131, 129, 480, 455, 439, 429]
-        fc_vals = [429, c_y1, int(round(c_y1*0.97)), c_y3]
+        fc_vals = [429, c_y1]
     else:
         # Scale proportionally for individual program
         base = actual_now_map.get(selected_prog, 30)
         hist_vals = [int(round(base * 0.3)), int(round(base * 0.3)), int(round(base * 1.1)), int(round(base * 1.05)), int(round(base * 1.02)), base]
         p_row = matrix_df[matrix_df["Program"] == selected_prog]
         y1_v = p_row["Forecast Y1"].iloc[0] if not p_row.empty else base
-        y2_v = p_row["Forecast Y2"].iloc[0] if not p_row.empty else base
-        y3_v = p_row["Forecast Y3"].iloc[0] if not p_row.empty else base
-        fc_vals = [base, y1_v, y2_v, y3_v]
+        fc_vals = [base, y1_v]
 
     forecast_years = ["2025-2026", "2026-2027"]
 
@@ -1199,7 +1272,7 @@ def render_predictive_tab(dashboards_info):
         st.markdown(
             """
             <div class="sdsc-card" style="height: 100%;">
-                <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Projected change by program, AY2025-26 to AY2028-29</div>
+                <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Projected change by program, AY2025-26 to AY2026-27</div>
                 <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Net student headcount change colored by reliability status.</div>
             """,
             unsafe_allow_html=True,
@@ -1256,8 +1329,6 @@ def render_predictive_tab(dashboards_info):
                 "Program": st.column_config.TextColumn("Program", width="medium"),
                 "Actual Now": st.column_config.NumberColumn("Actual Now", format="%d"),
                 "Forecast Y1": st.column_config.NumberColumn("Forecast Y1", format="%d"),
-                "Forecast Y2": st.column_config.NumberColumn("Forecast Y2", format="%d"),
-                "Forecast Y3": st.column_config.NumberColumn("Forecast Y3", format="%d"),
                 "Change": st.column_config.NumberColumn("Change", format="%.1f"),
                 "Change %": st.column_config.TextColumn("Change %"),
                 "Status": st.column_config.TextColumn("Status"),

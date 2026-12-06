@@ -263,4 +263,4 @@ Access the application at `http://localhost:8501`.
 - **Bronze**: Raw ingested enrollment exports (`bronze.enrollment_master`).
 - **Silver**: Standardized dimensional entities (`silver.dim_geography`, `silver.dim_student`, `silver.fact_enrollment`).
 - **Gold**: Business-level analytical datasets & forecasts (`gold.desc_*`, `gold.pred_ols_forecast`, `gold.presc_topsis_barangay_rank`).
-- **Archive**: Cross-validation folds and LOOCV performance registers (`archive.pred_*_loocv_*`).
+- **Archive**: Legacy validation and tuning scripts are retained only outside the active pipeline.

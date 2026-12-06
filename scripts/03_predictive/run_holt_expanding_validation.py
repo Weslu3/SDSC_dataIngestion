@@ -194,7 +194,7 @@ def main():
         log.info("PROGRAM-LEVEL EXPANDING-WINDOW VALIDATION (ANNUAL LEVEL)")
         log.info("Model: Standard Holt's Linear (SSE Optimized)")
         log.info("=" * 95)
-        log.info("  %-32s | %10s | %10s | %10s | %10s | %s", "Program", "MAD (MAE)", "MSE", "RMSE", "MAPE", "Status")
+        log.info("  %-32s | %10s | %10s | %10s | %s", "Program", "MAE", "RMSE", "MAPE", "Status")
         log.info("-" * 95)
 
         final_results = []
@@ -216,7 +216,7 @@ def main():
 
         for name, mad, mse, rmse, mape, status in final_results:
             if mape >= 999:
-                log.info("  %-32s | %10s | %10s | %10s | %10s | %s", name[:32], "N/A", "N/A", "N/A", "N/A", status)
+                log.info("  %-32s | %10s | %10s | %10s | %s", name[:32], "N/A", "N/A", "N/A", status)
             else:
                 log.info("  %-32s | %10.2f | %10.2f | %10.2f | %9.2f%% | %s", name[:32], mad, mse, rmse, mape, status)
 

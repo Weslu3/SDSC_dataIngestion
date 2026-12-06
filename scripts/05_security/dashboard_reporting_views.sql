@@ -80,3 +80,50 @@ CROSS JOIN LATERAL (
 WHERE factor.score IS NOT NULL
 GROUP BY factor.item
 HAVING COUNT(*) >= 5;
+
+CREATE SCHEMA IF NOT EXISTS dashboard;
+
+CREATE OR REPLACE VIEW dashboard.pbi_presc_faculty AS
+SELECT program_name, computed_ratio, ratio_limit, within_limit, teacher_gap,
+       target_year_label
+FROM gold.presc_constraint_check_faculty;
+
+CREATE OR REPLACE VIEW dashboard.pbi_presc_rooms AS
+SELECT target_year_label, holt_utilization_pct, total_classroom_seats,
+       holt_projected_college_wide_1st_sem
+FROM gold.presc_constraint_check_rooms;
+
+CREATE OR REPLACE VIEW dashboard.pbi_presc_topsis_barangay AS
+SELECT barangay_name, city, closeness_coefficient, rank
+FROM gold.presc_topsis_barangay_rank;
+
+CREATE OR REPLACE VIEW dashboard.pbi_presc_topsis_course AS
+SELECT course, closeness_coefficient, rank
+FROM gold.presc_topsis_course_demand_rank;
+
+CREATE OR REPLACE VIEW dashboard.pbi_presc_recommendations AS
+SELECT recommendation_type, entity_key, recommendation_summary,
+       confidence_flag, priority_rank, target_year_label
+FROM gold.prescriptive_recommendations;
+
+CREATE OR REPLACE VIEW dashboard.pbi_pred_holt_forecast AS
+SELECT *
+FROM gold.pred_holt_forecast;
+
+CREATE OR REPLACE VIEW public.pbi_presc_faculty AS
+SELECT * FROM dashboard.pbi_presc_faculty;
+
+CREATE OR REPLACE VIEW public.pbi_presc_rooms AS
+SELECT * FROM dashboard.pbi_presc_rooms;
+
+CREATE OR REPLACE VIEW public.pbi_presc_topsis_barangay AS
+SELECT * FROM dashboard.pbi_presc_topsis_barangay;
+
+CREATE OR REPLACE VIEW public.pbi_presc_topsis_course AS
+SELECT * FROM dashboard.pbi_presc_topsis_course;
+
+CREATE OR REPLACE VIEW public.pbi_presc_recommendations AS
+SELECT * FROM dashboard.pbi_presc_recommendations;
+
+CREATE OR REPLACE VIEW public.pbi_pred_holt_forecast AS
+SELECT * FROM dashboard.pbi_pred_holt_forecast;

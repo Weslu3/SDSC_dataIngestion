@@ -2,7 +2,7 @@
 run_ip_solver.py
 
 Constraint Validation & Integer Programming (IP) Optimization.
-1. Evaluates student-teacher ratio (1:30 CHED limit) per program across 3 horizons.
+1. Evaluates student-teacher ratio (1:30 CHED limit) per college for AY 2026-2027.
 2. Evaluates classroom seat utilization (785 seats) college-wide.
 3. Solves Mixed Integer Linear Program (MILP via HiGHS solver) allocating intake quota
    weighted by TOPSIS closeness coefficients (W_g).

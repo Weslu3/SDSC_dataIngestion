@@ -91,8 +91,8 @@ def main():
     mart_queries = [
         ("gold.desc_categorical_distribution", "Category Distributions", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_categorical_distribution;"),
         ("gold.desc_yoy_enrollment_trend", "YoY Trend Calculations", "SELECT COUNT(*), MAX(computed_at) FROM gold.desc_yoy_enrollment_trend;"),
-        ("gold.desc_distance_yield_correlation", "Diagnostic Spearman Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_distance_yield_correlation;"),
-        ("gold.desc_city_program_association", "Diagnostic Chi-Square Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_city_program_association;"),
+        ("gold.desc_distance_yield_correlation", "Descriptive Spearman Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_distance_yield_correlation;"),
+        ("gold.desc_city_program_association", "Descriptive Chi-Square Run", "SELECT COUNT(*), MAX(generated_at) FROM gold.desc_city_program_association;"),
         ("gold.pred_holt_forecast", "Holt's Linear Projections", "SELECT COUNT(*), MAX(run_timestamp) FROM gold.pred_holt_forecast;"),
         ("gold.pred_ols_forecast", "OLS Regression Forecasts", "SELECT COUNT(*), NULL FROM gold.pred_ols_forecast;"),
         ("gold.presc_topsis_barangay_rank", "TOPSIS Barangay Rankings", "SELECT COUNT(*), NULL FROM gold.presc_topsis_barangay_rank;"),
