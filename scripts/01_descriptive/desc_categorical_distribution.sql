@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Categorical Distribution Analysis (CDA)
--- Table: public.desc_categorical_distribution
+-- Table: gold.desc_categorical_distribution
 -- Schema: public (Supabase gold/output layer)
 -- Source tables: silver.fact_enrollment, silver.dim_student,
 --                silver.dim_academic_period, silver.dim_program
@@ -9,7 +9,7 @@
 --          share of total enrollment, and rank among all programs.
 -- =============================================================================
 
-CREATE TABLE IF NOT EXISTS public.desc_categorical_distribution (
+CREATE TABLE IF NOT EXISTS gold.desc_categorical_distribution (
     id                     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     period_key             integer     NOT NULL REFERENCES silver.dim_academic_period(period_key),
     academic_year          text        NOT NULL,
@@ -27,9 +27,9 @@ CREATE TABLE IF NOT EXISTS public.desc_categorical_distribution (
 );
 
 CREATE INDEX IF NOT EXISTS idx_desc_categorical_distribution_period
-    ON public.desc_categorical_distribution (period_key);
+    ON gold.desc_categorical_distribution (period_key);
 
-ALTER TABLE public.desc_categorical_distribution ENABLE ROW LEVEL SECURITY;
+ALTER TABLE gold.desc_categorical_distribution ENABLE ROW LEVEL SECURITY;
 
 DO $$
 BEGIN
@@ -39,7 +39,7 @@ BEGIN
           AND policyname = 'read_authenticated'
     ) THEN
         CREATE POLICY "read_authenticated"
-            ON public.desc_categorical_distribution
+            ON gold.desc_categorical_distribution
             FOR SELECT
             TO authenticated
             USING (true);
@@ -47,7 +47,7 @@ BEGIN
 END $$;
 
 -- STEP 1: Population query (idempotent upsert)
-INSERT INTO public.desc_categorical_distribution (
+INSERT INTO gold.desc_categorical_distribution (
     period_key,
     academic_year,
     semester,

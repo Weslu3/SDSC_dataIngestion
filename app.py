@@ -4,7 +4,7 @@ app.py
 SDSC Enrollment Analytics System — the operational front-end for the
 capstone's Action Feedback Loop (manuscript §1.5.2): lets an administrator
 upload the once-a-year registrar Excel export, runs the full analytics
-pipeline (ETL -> Descriptive -> Diagnostic -> Predictive -> Prescriptive),
+pipeline (ETL -> Descriptive -> Predictive -> Prescriptive),
 writes results to Supabase, and displays the Power BI dashboard in one
 place.
 
@@ -327,7 +327,11 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    page = st.radio("Navigation View", ["Run Pipeline", "Dashboard"], label_visibility="collapsed")
+    production_dashboard_mode = dashboard_views.is_production_dashboard_mode()
+    if production_dashboard_mode:
+        st.info("Production dashboard is read-only. Pipeline controls are disabled.")
+    page_options = ["Dashboard"] if production_dashboard_mode else ["Run Pipeline", "Dashboard"]
+    page = st.radio("Navigation View", page_options, label_visibility="collapsed")
 
     st.markdown(
         """
@@ -344,6 +348,10 @@ with st.sidebar:
 # PAGE 1: Run Pipeline
 # ─────────────────────────────────────────────
 if page == "Run Pipeline":
+    if production_dashboard_mode:
+        st.error("Pipeline execution is disabled while production dashboard credentials are configured.")
+        st.stop()
+
     st.markdown(
         """
         <div class="sdsc-banner">
@@ -365,7 +373,8 @@ if page == "Run Pipeline":
             <div class="sdsc-card-title">Annual Data Ingestion</div>
             <div class="sdsc-card-subtitle">
                 Upload the registrar's enrollment export or the unified institutional data workbook for the new academic year.
-                This will run the full analytics pipeline end-to-end and update every table the Power BI dashboard reads from.
+                This loads the file into the ingestion database and runs the analysis there.
+                The main database and the Power BI dashboard are updated by the project team after review.
             </div>
         """,
         unsafe_allow_html=True,
@@ -401,6 +410,9 @@ if page == "Run Pipeline":
     st.markdown("</div>", unsafe_allow_html=True)
 
     if uploaded_file is not None and academic_year_label:
+        if uploaded_file.name.upper().startswith("TEST_"):
+            st.error("TEST_ files are prohibited from pipeline uploads.")
+            st.stop()
         if st.button("Run Full Pipeline", type="primary", use_container_width=True):
             progress_bar = st.progress(0, text="Starting pipeline execution...")
             log_area = st.empty()
@@ -469,10 +481,10 @@ elif page == "Dashboard":
             st.rerun()
 
     # 3-Tier Analytical Dashboards
-    tab_prescriptive, tab_predictive, tab_descriptive = st.tabs([
-        "Prescriptive Planning",
-        "Predictive Outlook",
-        "Descriptive History",
+    tab_descriptive, tab_predictive, tab_prescriptive = st.tabs([
+        "History",
+        "Outlook",
+        "Planning",
     ])
 
     # Configuration for the 3 dashboards
@@ -495,9 +507,9 @@ elif page == "Dashboard":
             "filename": "SDSC_Predictive_v2.pbix",
             "badge": "Predictive Layer · Holt's Linear & OLS Models",
             "desc": (
-                "Forecasting tier predicting enrollment trajectories: combines Holt's Linear "
-                "exponential smoothing (trend-adjusted) and Ordinary Least Squares (OLS) multi-year "
-                "regression, validated via Leave-One-Out Cross-Validation (LOOCV) with MAPE & RMSE metrics."
+                "Forecasts for AY 2026-2027 use Holt's Linear Trend, validated with expanding-window "
+                "cross-validation and compared with a naive forecast. OLS Spec B is shown for "
+                "explanation only and is not used for forecasting."
             ),
             "preview_img": None,
             "pages": ["Enrollment Outlook", "Validation Summary"],
@@ -531,11 +543,11 @@ elif page == "Dashboard":
         with st.expander("Live Power BI Web Embed"):
             st.components.v1.iframe(POWER_BI_EMBED_URL, height=820, scrolling=True)
 
-    with tab_prescriptive:
-        render_prescriptive_tab(dashboards_info)
+    with tab_descriptive:
+        render_descriptive_tab(dashboards_info)
 
     with tab_predictive:
         render_predictive_tab(dashboards_info)
 
-    with tab_descriptive:
-        render_descriptive_tab(dashboards_info)
+    with tab_prescriptive:
+        render_prescriptive_tab(dashboards_info)

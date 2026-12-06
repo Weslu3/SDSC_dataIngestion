@@ -3,9 +3,8 @@ run_holt_forecast.py
 
 Holt's Linear (Double Exponential Smoothing) — Production Forecast Generator.
 Fits Holt's Linear per in-scope program + college-wide aggregate using SSE-optimized
-alpha and beta parameters over non-pandemic usable semesters (n=8).
-Generates annual forecasts for 3 horizons (2026-2027, 2027-2028, 2028-2029) and
-updates pred_holt_linear in Supabase.
+alpha and beta parameters over AY 2022-23 through AY 2025-26 (8 semesters).
+Generates only AY 2026-2027 and writes gold.pred_holt_forecast.
 
 Adapted and standardized from pred_holt_baseline.py / holt_linear_forecaster.py.
 
@@ -55,11 +54,8 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 EXPECTED_PERIODS = 8
-ANNUAL_OFFSET_PAIRS = [
-    (1, 1, 2),   # 2026-2027: h=1 (1st sem) + h=2 (2nd sem)
-    (2, 3, 4),   # 2027-2028: h=3 (1st sem) + h=4 (2nd sem)
-    (3, 5, 6),   # 2028-2029: h=5 (1st sem) + h=6 (2nd sem)
-]
+LAST_TRAIN_AY = "2025-2026"
+ANNUAL_OFFSET_PAIRS = [(1, 1, 2)]
 OPTIMIZER_STARTS = [0.2, 0.5, 0.8]
 
 
@@ -128,11 +124,9 @@ def load_usable_periods(conn):
         cur.execute("""
             SELECT dap.period_key, dap.academic_year, dap.semester, dap.period_sequence
             FROM silver.dim_academic_period dap
-            WHERE dap.academic_year NOT IN (
-                SELECT academic_year FROM gold.pred_baseline WHERE split_role = 'excluded_pre_break'
-            )
+            WHERE dap.academic_year BETWEEN '2022-2023' AND %s
             ORDER BY dap.period_sequence;
-        """)
+        """, (LAST_TRAIN_AY,))
         usable = cur.fetchall()
 
     if len(usable) != EXPECTED_PERIODS:
@@ -157,7 +151,15 @@ def load_enrollment_data(conn, usable_period_keys):
     for row in rows:
         pk, period, hc = row["program_key"], row["period_key"], row["headcount"]
         agg[(pk, period)] = hc
-        agg[(None, period)] = agg.get((None, period), 0) + hc
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute("""
+            SELECT period_key, COUNT(DISTINCT student_key) AS headcount
+            FROM silver.fact_enrollment
+            WHERE period_key = ANY(%s)
+            GROUP BY period_key;
+        """, (usable_period_keys,))
+        for row in cur.fetchall():
+            agg[(None, row["period_key"])] = row["headcount"]
 
     series_map = {}
     all_pks = set(k for (k, _) in agg)
@@ -174,7 +176,9 @@ def load_program_names(conn):
         cur.execute("""
             SELECT program_key, program_name, in_scope
             FROM silver.dim_program
-            WHERE in_scope = true;
+            WHERE in_scope = true
+              AND COALESCE(UPPER(program_name), '') NOT LIKE '%ECORS%'
+              AND COALESCE(UPPER(program_name), '') NOT LIKE '%UNSPECIFIED%';
         """)
         rows = cur.fetchall()
 
@@ -186,21 +190,25 @@ def load_program_names(conn):
 def ensure_pred_holt_table(conn):
     with conn.cursor() as cur:
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS public.pred_holt_linear (
-                id                     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                program_key            INTEGER,
-                program_name           TEXT NOT NULL,
-                alpha                  NUMERIC NOT NULL,
-                beta                   NUMERIC NOT NULL,
-                forecast_horizon_yrs   INTEGER NOT NULL,
-                target_year_label      TEXT NOT NULL,
-                forecast_1st_sem       NUMERIC,
-                forecast_2nd_sem       NUMERIC,
-                forecasted_headcount   NUMERIC NOT NULL,
-                data_points_used       INTEGER,
-                first_period_label     TEXT,
-                last_period_label      TEXT,
-                run_timestamp          TIMESTAMPTZ NOT NULL DEFAULT now()
+            CREATE TABLE IF NOT EXISTS gold.pred_holt_forecast (
+                id SERIAL PRIMARY KEY,
+                validation_method TEXT,
+                program_key INTEGER,
+                program_name TEXT,
+                forecast_horizon_yrs INTEGER,
+                target_year_label TEXT,
+                forecast_1st_sem NUMERIC,
+                forecast_2nd_sem NUMERIC,
+                forecasted_total NUMERIC,
+                semester_mape NUMERIC,
+                annual_mape NUMERIC,
+                annual_mae NUMERIC,
+                annual_rmse NUMERIC,
+                reliability_status TEXT,
+                alpha NUMERIC,
+                beta NUMERIC,
+                phi NUMERIC,
+                run_timestamp TIMESTAMPTZ DEFAULT now()
             );
         """)
     conn.commit()
@@ -252,6 +260,7 @@ def run_forecaster():
 
             for r in row_forecasts:
                 output_rows.append({
+                    "validation_method":    "Standard Holt + Expanding Window",
                     "program_key":          pk,
                     "program_name":         name,
                     "alpha":                round(float(alpha), 6),
@@ -260,36 +269,40 @@ def run_forecaster():
                     "target_year_label":    r["target_year_label"],
                     "forecast_1st_sem":     r["forecast_1st_sem"],
                     "forecast_2nd_sem":     r["forecast_2nd_sem"],
-                    "forecasted_headcount": r["forecasted_headcount"],
-                    "data_points_used":     len(series),
-                    "first_period_label":   first_label,
-                    "last_period_label":    last_label,
+                    "forecasted_total":     r["forecasted_headcount"],
+                    "semester_mape":        None,
+                    "annual_mape":          None,
+                    "annual_mae":           None,
+                    "annual_rmse":          None,
+                    "reliability_status":   None,
+                    "phi":                  None,
                     "run_timestamp":        run_ts,
                 })
 
             log.info("  %-38s α=%6.4f β=%6.4f | %s", name, alpha, beta,
                      " ".join(f"{r['forecasted_headcount']:>7.1f}" for r in row_forecasts))
 
-        # Write to public.pred_holt_linear
+        # Write only the AY 2026-2027 record to gold.pred_holt_forecast
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM public.pred_holt_linear;")
+            cur.execute("DELETE FROM gold.pred_holt_forecast;")
             insert_sql = """
-                INSERT INTO public.pred_holt_linear (
-                    program_key, program_name, alpha, beta, forecast_horizon_yrs,
-                    target_year_label, forecast_1st_sem, forecast_2nd_sem,
-                    forecasted_headcount, data_points_used, first_period_label,
-                    last_period_label, run_timestamp
+                INSERT INTO gold.pred_holt_forecast (
+                    validation_method, program_key, program_name, alpha, beta,
+                    forecast_horizon_yrs, target_year_label, forecast_1st_sem,
+                    forecast_2nd_sem, forecasted_total, semester_mape, annual_mape,
+                    annual_mae, annual_rmse, reliability_status, phi, run_timestamp
                 ) VALUES (
-                    %(program_key)s, %(program_name)s, %(alpha)s, %(beta)s, %(forecast_horizon_yrs)s,
+                    %(validation_method)s, %(program_key)s, %(program_name)s, %(alpha)s, %(beta)s, %(forecast_horizon_yrs)s,
                     %(target_year_label)s, %(forecast_1st_sem)s, %(forecast_2nd_sem)s,
-                    %(forecasted_headcount)s, %(data_points_used)s, %(first_period_label)s,
-                    %(last_period_label)s, %(run_timestamp)s
+                    %(forecasted_total)s, %(semester_mape)s, %(annual_mape)s,
+                    %(annual_mae)s, %(annual_rmse)s, %(reliability_status)s, %(phi)s,
+                    %(run_timestamp)s
                 );
             """
             cur.executemany(insert_sql, output_rows)
         conn.commit()
 
-        log.info("[OK] Wrote %d rows to public.pred_holt_linear.", len(output_rows))
+        log.info("[OK] Wrote %d rows to gold.pred_holt_forecast.", len(output_rows))
 
     finally:
         conn.close()

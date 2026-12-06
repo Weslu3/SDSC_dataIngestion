@@ -61,7 +61,7 @@ SELECT
     province,
     enrollment_yield,
     distance_km_from_campus
-FROM vw_barangay_yield_distance
+FROM gold.vw_barangay_yield_distance
 ORDER BY geography_key ASC;
 """
 
@@ -134,7 +134,7 @@ def main():
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                CREATE TABLE IF NOT EXISTS public.presc_topsis_barangay_rank (
+                CREATE TABLE IF NOT EXISTS gold.presc_topsis_barangay_rank (
                     id SERIAL PRIMARY KEY,
                     geography_key INT,
                     barangay_name TEXT,
@@ -153,12 +153,12 @@ def main():
                     notes TEXT
                 );
             """)
-            cur.execute("DELETE FROM public.presc_topsis_barangay_rank;")
+            cur.execute("DELETE FROM gold.presc_topsis_barangay_rank;")
             notes = "TOPSIS barangay ranking: equal weights 0.5 yield / 0.5 distance."
             for _, row in result.iterrows():
                 cur.execute(
                     """
-                    INSERT INTO public.presc_topsis_barangay_rank (
+                    INSERT INTO gold.presc_topsis_barangay_rank (
                         geography_key, barangay_name, city, province,
                         enrollment_yield, distance_km_from_campus,
                         normalized_yield, normalized_distance,

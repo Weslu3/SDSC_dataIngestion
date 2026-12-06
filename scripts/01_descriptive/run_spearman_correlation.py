@@ -2,7 +2,7 @@
 run_spearman_correlation.py
 
 Pulls distance_km_from_campus and enrollment_yield per barangay from Supabase,
-then runs a Spearman rank correlation between them (Diagnostic Layer §3.3.3.1).
+then runs a Spearman rank correlation between them (Descriptive analytics §3.3.3.1).
 """
 
 import os

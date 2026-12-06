@@ -2,7 +2,7 @@
 run_chisquare_cramersv.py
 
 Tests association between city of origin and program type using Chi-Square test
-of independence, with Cramer's V as effect size (Diagnostic Layer §3.3.3.2).
+of independence, with Cramer's V as effect size (Descriptive analytics §3.3.3.2).
 """
 
 import os

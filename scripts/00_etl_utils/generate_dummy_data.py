@@ -137,8 +137,8 @@ def main():
 
     data_dir = Path(__file__).resolve().parent.parent.parent / "data"
     data_dir.mkdir(exist_ok=True)
-    excel_path = data_dir / "dummy_registrar_enrollment_2026_2027.xlsx"
-    csv_path = data_dir / "dummy_registrar_enrollment_2026_2027.csv"
+    excel_path = data_dir / "TEST_dummy_registrar_enrollment_2026_2027.xlsx"
+    csv_path = data_dir / "TEST_dummy_registrar_enrollment_2026_2027.csv"
 
     with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Enrollment_Export", index=False)

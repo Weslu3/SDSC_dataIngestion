@@ -2,7 +2,6 @@
 run_holt_publish.py
 
 Publishes Holt's Linear forecasting models and evaluation results to Supabase:
-- gold.pred_holt_tuning      (Damped Holt's + LOOCV)
 - gold.pred_holt_expanding   (Standard Holt's + Expanding Window)
 - gold.pred_holt_forecast    (Evaluation & Comparison Summary — feeds Prescriptive Marts!)
 
@@ -60,11 +59,8 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-FORECAST_HORIZONS = [
-    (1, "2026-2027"),
-    (2, "2027-2028"),
-    (3, "2028-2029"),
-]
+LAST_TRAIN_AY = "2025-2026"
+FORECAST_HORIZONS = [(1, "2026-2027")]
 
 STARTS_2 = [(0.1, 0.1), (0.5, 0.5), (0.9, 0.9), (0.3, 0.7), (0.7, 0.3)]
 STARTS_3 = [(0.1, 0.1, 0.9), (0.5, 0.5, 0.9), (0.9, 0.9, 0.95), (0.3, 0.7, 0.85), (0.7, 0.3, 0.98)]
@@ -234,34 +230,20 @@ def run_standard_expwin(series):
 
 def get_reliability(mape):
     if mape is None or mape >= 999:
-        return "Volatile"
-    elif mape <= 10:
-        return "High Confidence"
-    elif mape <= 20:
+        return "Not validated"
+    if mape <= 10:
+        return "Highly Reliable"
+    if mape <= 20:
         return "Acceptable"
-    else:
-        return "Volatile"
+    if mape <= 50:
+        return "Review"
+    return "Unreliable"
 
 
 def ensure_gold_tables(conn):
     with conn.cursor() as cur:
         cur.execute("CREATE SCHEMA IF NOT EXISTS gold;")
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS gold.pred_holt_tuning (
-                id SERIAL PRIMARY KEY,
-                program_key INTEGER,
-                program_name TEXT,
-                academic_year TEXT,
-                first_sem_headcount NUMERIC,
-                second_sem_headcount NUMERIC,
-                annual_headcount NUMERIC,
-                record_type TEXT,
-                alpha NUMERIC,
-                beta NUMERIC,
-                phi NUMERIC,
-                run_timestamp TIMESTAMPTZ DEFAULT now()
-            );
-
             CREATE TABLE IF NOT EXISTS gold.pred_holt_expanding (
                 id SERIAL PRIMARY KEY,
                 program_key INTEGER,
@@ -313,14 +295,18 @@ def run_publisher():
             cur.execute("""
                 SELECT dap.period_key, dap.academic_year, dap.semester, dap.period_sequence
                 FROM silver.dim_academic_period dap
-                WHERE dap.academic_year NOT IN (
-                    SELECT academic_year FROM gold.pred_baseline WHERE split_role = 'excluded_pre_break'
-                )
+                WHERE dap.academic_year BETWEEN '2022-2023' AND %s
                 ORDER BY dap.period_sequence;
-            """)
+            """, (LAST_TRAIN_AY,))
             usable = cur.fetchall()
 
-            cur.execute("SELECT program_key, program_name FROM silver.dim_program WHERE in_scope = true;")
+            cur.execute("""
+                SELECT program_key, program_name
+                FROM silver.dim_program
+                WHERE in_scope = true
+                  AND COALESCE(UPPER(program_name), '') NOT LIKE '%ECORS%'
+                  AND COALESCE(UPPER(program_name), '') NOT LIKE '%UNSPECIFIED%';
+            """)
             programs = cur.fetchall()
             in_scope = {p["program_key"]: p["program_name"] for p in programs}
 
@@ -345,9 +331,19 @@ def run_publisher():
 
         for row in enr_rows:
             pk, per_k, hc = row["program_key"], row["period_key"], row["headcount"]
-            prog_counts["COLLEGE_WIDE"][per_k] = prog_counts["COLLEGE_WIDE"].get(per_k, 0) + hc
             if pk in in_scope:
                 prog_counts[pk][per_k] = hc
+
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("""
+                SELECT period_key, COUNT(DISTINCT student_key) AS headcount
+                FROM silver.fact_enrollment
+                WHERE period_key = ANY(%s)
+                GROUP BY period_key;
+            """, (usable_keys,))
+            college_rows = cur.fetchall()
+        for row in college_rows:
+            prog_counts["COLLEGE_WIDE"][row["period_key"]] = row["headcount"]
 
         series_map = {}
         for pk, data in prog_counts.items():
@@ -377,37 +373,6 @@ def run_publisher():
             s = series_map.get(pk, [0.0] * len(usable_keys))
             yearly = build_yearly_actuals(s)
             prog_key_val = None if pk == "COLLEGE_WIDE" else pk
-
-            # Method A: Damped Holt's + LOOCV
-            ann_mape_a, sem_mape_a, ann_mae_a, ann_rmse_a, params_a = run_damped_loocv(s)
-            alpha_a, beta_a, phi_a = params_a[0], params_a[1], params_a[2]
-
-            for ay, s1, s2, total in yearly:
-                table1_rows.append((prog_key_val, name, ay, round(s1, 2), round(s2, 2), round(total, 2),
-                                    "actual", round(alpha_a, 5), round(beta_a, 5), round(phi_a, 5), now_ts))
-
-            for horizon, label in FORECAST_HORIZONS:
-                h1, h2 = horizon * 2 - 1, horizon * 2
-                f1 = damped_forecast(s, alpha_a, beta_a, phi_a, h1)
-                f2 = damped_forecast(s, alpha_a, beta_a, phi_a, h2)
-                table1_rows.append((prog_key_val, name, label, round(max(f1, 0), 2), round(max(f2, 0), 2),
-                                    round(max(f1, 0) + max(f2, 0), 2), "forecasted",
-                                    round(alpha_a, 5), round(beta_a, 5), round(phi_a, 5), now_ts))
-
-            for horizon, label in FORECAST_HORIZONS:
-                h1, h2 = horizon * 2 - 1, horizon * 2
-                f1 = damped_forecast(s, alpha_a, beta_a, phi_a, h1)
-                f2 = damped_forecast(s, alpha_a, beta_a, phi_a, h2)
-                table3_rows.append((
-                    "Damped Holt + LOOCV", prog_key_val, name, horizon, label,
-                    round(max(f1, 0), 2), round(max(f2, 0), 2), round(max(f1, 0) + max(f2, 0), 2),
-                    round(sem_mape_a, 2) if sem_mape_a < 999 else None,
-                    round(ann_mape_a, 2) if ann_mape_a < 999 else None,
-                    round(ann_mae_a, 2) if ann_mae_a < 999 else None,
-                    round(ann_rmse_a, 2) if ann_rmse_a < 999 else None,
-                    get_reliability(ann_mape_a),
-                    round(alpha_a, 5), round(beta_a, 5), round(phi_a, 5), now_ts
-                ))
 
             # Method B: Standard Holt's + Expanding Window
             ann_mape_b, sem_mape_b, ann_mae_b, ann_rmse_b, params_b = run_standard_expwin(s)
@@ -440,18 +405,10 @@ def run_publisher():
                     round(alpha_b, 5), round(beta_b, 5), None, now_ts
                 ))
 
-            log.info("  %-38s Method A MAPE=%5.2f%% | Method B MAPE=%5.2f%%", name, ann_mape_a, ann_mape_b)
+            log.info("  %-38s Standard Holt MAPE=%5.2f%%", name, ann_mape_b)
 
         # Write all tables to Supabase Postgres
         with conn.cursor() as cur:
-            cur.execute("TRUNCATE TABLE gold.pred_holt_tuning;")
-            cur.executemany("""
-                INSERT INTO gold.pred_holt_tuning (
-                    program_key, program_name, academic_year, first_sem_headcount, second_sem_headcount,
-                    annual_headcount, record_type, alpha, beta, phi, run_timestamp
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
-            """, table1_rows)
-
             cur.execute("TRUNCATE TABLE gold.pred_holt_expanding;")
             cur.executemany("""
                 INSERT INTO gold.pred_holt_expanding (
@@ -470,7 +427,6 @@ def run_publisher():
             """, table3_rows)
 
         conn.commit()
-        log.info("[OK] Published %d rows to gold.pred_holt_tuning", len(table1_rows))
         log.info("[OK] Published %d rows to gold.pred_holt_expanding", len(table2_rows))
         log.info("[OK] Published %d rows to gold.pred_holt_forecast (feeds Prescriptive Layer)", len(table3_rows))
 

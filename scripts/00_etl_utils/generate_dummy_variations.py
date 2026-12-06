@@ -208,8 +208,8 @@ def main():
     # -------------------------------------------------------------------------
     print("[1/6] Generating Variation 1: Standard Consolidated Master Export...")
     df_var1 = generate_base_records(num_records=850, academic_year="2026-2027", semester="1st Semester")
-    path_var1_xlsx = target_dir / "variation_1_standard_consolidated_AY2026_2027.xlsx"
-    path_var1_csv = target_dir / "variation_1_standard_consolidated_AY2026_2027.csv"
+    path_var1_xlsx = target_dir / "TEST_variation_1_standard_consolidated_AY2026_2027.xlsx"
+    path_var1_csv = target_dir / "TEST_variation_1_standard_consolidated_AY2026_2027.csv"
 
     with pd.ExcelWriter(path_var1_xlsx, engine="openpyxl") as writer:
         df_var1.to_excel(writer, sheet_name="Student_Enrollment", index=False)
@@ -221,7 +221,7 @@ def main():
     # VARIATION 2: Multi-Sheet by Academic Program (11 sheets)
     # -------------------------------------------------------------------------
     print("[2/6] Generating Variation 2: Multi-Sheet by Degree Program (11 tabs)...")
-    path_var2_xlsx = target_dir / "variation_2_multisheet_by_program_AY2026_2027.xlsx"
+    path_var2_xlsx = target_dir / "TEST_variation_2_multisheet_by_program_AY2026_2027.xlsx"
     df_var2 = generate_base_records(num_records=850, academic_year="2026-2027", semester="1st Semester")
 
     with pd.ExcelWriter(path_var2_xlsx, engine="openpyxl") as writer:
@@ -258,8 +258,8 @@ def main():
     # Drop individual address components to force raw address parsing engine
     df_var3_clean = df_var3.drop(columns=["STREET_ADDRESS", "BARANGAY", "CITY", "PROVINCE", "REGION", "ZIP_CODE"])
 
-    path_var3_xlsx = target_dir / "variation_3_unparsed_raw_addresses_AY2026_2027.xlsx"
-    path_var3_csv = target_dir / "variation_3_unparsed_raw_addresses_AY2026_2027.csv"
+    path_var3_xlsx = target_dir / "TEST_variation_3_unparsed_raw_addresses_AY2026_2027.xlsx"
+    path_var3_csv = target_dir / "TEST_variation_3_unparsed_raw_addresses_AY2026_2027.csv"
     with pd.ExcelWriter(path_var3_xlsx, engine="openpyxl") as writer:
         df_var3_clean.to_excel(writer, sheet_name="Enrollment_Export", index=False)
     df_var3_clean.to_csv(path_var3_csv, index=False, encoding="utf-8-sig")
@@ -340,7 +340,7 @@ def main():
             df_var4.at[idx, "REGION"] = p_reg
             df_var4.at[idx, "ZIP_CODE"] = p_zip
 
-    path_var4_xlsx = target_dir / "variation_4_edge_cases_and_dirty_data_AY2026_2027.xlsx"
+    path_var4_xlsx = target_dir / "TEST_variation_4_edge_cases_and_dirty_data_AY2026_2027.xlsx"
     with pd.ExcelWriter(path_var4_xlsx, engine="openpyxl") as writer:
         df_var4.to_excel(writer, sheet_name="Enrollment_Export", index=False)
     print(f"      Saved: {path_var4_xlsx.name} (500 stress-test rows)")
@@ -349,7 +349,7 @@ def main():
     # VARIATION 5: Full Institutional Master Workbook (All Departments)
     # -------------------------------------------------------------------------
     print("[5/6] Generating Variation 5: Complete Multi-Department Master Workbook...")
-    path_var5_xlsx = target_dir / "variation_5_unified_institutional_all_departments_AY2026_2027.xlsx"
+    path_var5_xlsx = target_dir / "TEST_variation_5_unified_institutional_all_departments_AY2026_2027.xlsx"
     df_var5_enroll = generate_base_records(num_records=850, academic_year="2026-2027", semester="1st Semester")
 
     faculty_rows = [
@@ -417,7 +417,6 @@ def main():
             "ACADEMIC_SUPPORT": random.choice(["Yes", "No"]),
             "E_LEARNING_ACCESSIBILITY": "Yes",
             "LIBRARY_ACCESSIBILITY": random.choice(["Yes", "No"]),
-            "REFERRAL_INTENT": random.randint(3, 5),
             "IMPROVEMENT_FEEDBACK": "Consistent facilities and strong instructional quality."
         })
 
@@ -434,8 +433,8 @@ def main():
     # VARIATION 6: Mid-Year Second Semester Dataset (Retention Progression)
     # -------------------------------------------------------------------------
     print("[6/6] Generating Variation 6: 2nd Semester Mid-Year Ingestion...")
-    path_var6_xlsx = target_dir / "variation_6_midyear_second_semester_AY2026_2027.xlsx"
-    path_var6_csv = target_dir / "variation_6_midyear_second_semester_AY2026_2027.csv"
+    path_var6_xlsx = target_dir / "TEST_variation_6_midyear_second_semester_AY2026_2027.xlsx"
+    path_var6_csv = target_dir / "TEST_variation_6_midyear_second_semester_AY2026_2027.csv"
 
     # 780 students representing continuing 2nd sem cohort + transfers
     df_var6 = generate_base_records(num_records=780, academic_year="2026-2027", semester="2nd Semester", id_start=10001)

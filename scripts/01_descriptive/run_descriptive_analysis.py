@@ -2,7 +2,7 @@
 run_descriptive_analysis.py
 
 Orchestrates the Descriptive Analytics stage:
-1. Executes desc_categorical_distribution.sql -> updates public.desc_categorical_distribution
+1. Executes desc_categorical_distribution.sql -> updates gold.desc_categorical_distribution
 2. Executes desc_yoy_enrollment_trend.sql -> updates gold.desc_yoy_enrollment_trend
 3. Computes and logs Post-Pandemic CAGR and Full-Range CAGR
 
@@ -80,9 +80,9 @@ def run_descriptive():
         execute_sql_file(cda_file, conn=conn)
 
         with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM public.desc_categorical_distribution;")
+            cur.execute("SELECT COUNT(*) FROM gold.desc_categorical_distribution;")
             cda_count = cur.fetchone()[0]
-        log.info("      [OK] public.desc_categorical_distribution updated (%d rows)", cda_count)
+        log.info("      [OK] gold.desc_categorical_distribution updated (%d rows)", cda_count)
 
         # Step 2: YoY Enrollment Trends
         yoy_file = DIR_PATH / "desc_yoy_enrollment_trend.sql"

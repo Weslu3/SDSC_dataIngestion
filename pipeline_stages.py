@@ -45,25 +45,19 @@ STAGES = [
     {
         "key": "descriptive",
         "name": "Descriptive Analytics",
-        "description": "Regenerate desc_* tables (categorical distribution, frequency distribution, YoY enrollment trend with CAGR).",
-        "status": "WIRED",
-    },
-    {
-        "key": "diagnostic",
-        "name": "Diagnostic Analytics (Correlation Analysis)",
-        "description": "Re-run Spearman correlation (distance vs. yield) and Chi-Square/Cramer's V (city vs. program).",
+        "description": "Descriptive distributions, YoY trend, Spearman correlation and Chi-Square/Cramer's V.",
         "status": "WIRED",
     },
     {
         "key": "predictive_holt",
-        "name": "Predictive: Holt's Linear forecast + LOOCV",
-        "description": "Generate Holt's Linear forecast, run LOOCV validation, and publish to gold tables.",
+        "name": "Predictive: Holt's Linear + Expanding Window",
+        "description": "Generate the AY 2026-2027 Holt forecast and expanding-window validation.",
         "status": "WIRED",
     },
     {
         "key": "predictive_ols",
-        "name": "Predictive: OLS forecast + LOOCV",
-        "description": "Re-fit the OLS model, regenerate the future forecast, and re-run LOOCV validation.",
+        "name": "Predictive: OLS Spec B",
+        "description": "Run the explanatory log-linear OLS Spec B model and expanding-window validation.",
         "status": "WIRED",
     },
     {
@@ -158,23 +152,20 @@ def _execute_stage(stage_key, uploaded_file, academic_year_label):
 
     elif stage_key == "descriptive":
         out = _run_script("run_descriptive_analysis.py")
-        return "Descriptive analytics complete (categorical distribution + YoY trend)"
-
-    elif stage_key == "diagnostic":
         out1 = _run_script("run_spearman_correlation.py")
         out2 = _run_script("run_chisquare_cramersv.py")
-        return "Spearman + Chi-Square/Cramer's V complete"
+        return "Descriptive analytics and correlation/association complete"
 
     elif stage_key == "predictive_holt":
         out1 = _run_script("run_holt_forecast.py")
-        out2 = _run_script("run_holt_loocv_validation.py")
+        out2 = _run_script("run_holt_expanding_validation.py")
         out3 = _run_script("run_holt_publish.py")
-        return "Holt's Linear forecast + LOOCV validation + Gold publish complete"
+        return "Holt forecast + expanding-window validation + Gold publish complete"
 
     elif stage_key == "predictive_ols":
-        out1 = _run_script("run_ols_forecast.py")
-        out2 = _run_script("run_ols_loocv_validation.py")
-        return "OLS forecast + LOOCV validation complete"
+        out1 = _run_script("run_ols_spec_b.py")
+        out2 = _run_script("run_ols_expanding_window.py")
+        return "OLS Spec B + expanding-window validation complete"
 
     elif stage_key == "prescriptive_topsis":
         out1 = _run_script("run_topsis_barangay_ranking.py")
