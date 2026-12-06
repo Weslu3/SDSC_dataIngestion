@@ -327,7 +327,11 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
-    page = st.radio("Navigation View", ["Run Pipeline", "Dashboard"], label_visibility="collapsed")
+    production_dashboard_mode = dashboard_views.is_production_dashboard_mode()
+    if production_dashboard_mode:
+        st.info("Production dashboard is read-only. Pipeline controls are disabled.")
+    page_options = ["Dashboard"] if production_dashboard_mode else ["Run Pipeline", "Dashboard"]
+    page = st.radio("Navigation View", page_options, label_visibility="collapsed")
 
     st.markdown(
         """
@@ -344,6 +348,10 @@ with st.sidebar:
 # PAGE 1: Run Pipeline
 # ─────────────────────────────────────────────
 if page == "Run Pipeline":
+    if production_dashboard_mode:
+        st.error("Pipeline execution is disabled while production dashboard credentials are configured.")
+        st.stop()
+
     st.markdown(
         """
         <div class="sdsc-banner">

@@ -2,7 +2,7 @@
 dashboard_views.py
 
 Interactive analytical dashboards for the SDSC Enrollment Management System.
-Connects directly to the Supabase Medallion Data Warehouse (with local CSV fallback)
+Connects to Supabase, with a test-only local CSV fallback
 and renders native, fully interactive Plotly dashboards replicating 100% of all
 elements, charts, slicers, and tables across the three Power BI dashboards:
 1. Prescriptive Planning (SDSC_Prescriptive.pbix)
@@ -12,6 +12,8 @@ elements, charts, slicers, and tables across the three Power BI dashboards:
 
 import logging
 import os
+import textwrap
+from html import escape
 import pandas as pd
 import psycopg2
 import streamlit as st
@@ -31,6 +33,15 @@ COLOR_RED = "#B91C1C"
 COLOR_SLATE = "#64748B"
 COLOR_LIGHT_BG = "#F8FAFC"
 COLOR_BORDER = "#E2E8F0"
+MAIN_DATABASE_REF = "thnrautbuolsiscfvxbc"
+DASHBOARD_DB_SETTINGS = (
+    "DASHBOARD_DB_PROJECT_REF",
+    "DASHBOARD_DB_HOST",
+    "DASHBOARD_DB_PORT",
+    "DASHBOARD_DB_NAME",
+    "DASHBOARD_DB_USER",
+    "DASHBOARD_DB_PASSWORD",
+)
 
 PLOTLY_LAYOUT_DEFAULTS = dict(
     font=dict(family="Plus Jakarta Sans, Inter, Segoe UI, sans-serif", color="#1F2937"),
@@ -40,32 +51,98 @@ PLOTLY_LAYOUT_DEFAULTS = dict(
 )
 
 
-def get_db_connection():
-    """Establish a connection to the Supabase database."""
+def _setting(name, default=None):
+    value = os.getenv(name)
+    if value:
+        return value
     try:
-        host = os.getenv("SUPABASE_DB_HOST") or st.secrets.get("SUPABASE_DB_HOST")
-        port = os.getenv("SUPABASE_DB_PORT") or st.secrets.get("SUPABASE_DB_PORT", 5432)
-        dbname = os.getenv("SUPABASE_DB_NAME") or st.secrets.get("SUPABASE_DB_NAME", "postgres")
-        user = os.getenv("SUPABASE_DB_USER") or st.secrets.get("SUPABASE_DB_USER")
-        password = os.getenv("SUPABASE_DB_PASSWORD") or st.secrets.get("SUPABASE_DB_PASSWORD")
-
-        forbidden = ("thnrautbuolsiscfvxbc",)
-        if any(marker in str(value) for marker in forbidden for value in (host, user, dbname)):
-            log.error("Refusing to connect to the main SDSC database.")
-            return None
-
-        if not host or not user or not password:
-            return None
-
-        return psycopg2.connect(
-            host=host,
-            port=port,
-            dbname=dbname,
-            user=user,
-            password=password,
-            connect_timeout=8,
-        )
+        return st.secrets.get(name, default)
     except Exception:
+        return default
+
+
+def is_production_dashboard_mode():
+    return any(_setting(name) for name in DASHBOARD_DB_SETTINGS)
+
+
+def _dashboard_cache_key():
+    production_mode = is_production_dashboard_mode()
+    prefix = "DASHBOARD_DB_" if production_mode else "SUPABASE_DB_"
+    settings = ("PROJECT_REF", "HOST", "PORT", "NAME", "USER") if production_mode else (
+        "HOST", "PORT", "NAME", "USER"
+    )
+    return tuple(_setting(f"{prefix}{name}") for name in settings)
+
+
+def _use_reporting_views():
+    return str(_setting("DASHBOARD_DB_USE_REPORTING_VIEWS", "true")).strip().lower() not in {
+        "0", "false", "no"
+    }
+
+
+def get_db_connection():
+    """Connect to the configured dashboard database, read-only in production mode."""
+    production_mode = is_production_dashboard_mode()
+    prefix = "DASHBOARD_DB_" if production_mode else "SUPABASE_DB_"
+    setting_names = {
+        "host": f"{prefix}HOST",
+        "port": f"{prefix}PORT",
+        "dbname": f"{prefix}NAME",
+        "user": f"{prefix}USER",
+        "password": f"{prefix}PASSWORD",
+    }
+
+    values = {key: _setting(name) for key, name in setting_names.items()}
+    if production_mode:
+        project_ref = _setting("DASHBOARD_DB_PROJECT_REF")
+        if project_ref != MAIN_DATABASE_REF:
+            raise RuntimeError("DASHBOARD_DB_PROJECT_REF must identify the approved production project.")
+        missing = [
+            setting_names[key]
+            for key in ("host", "user", "password")
+            if not values[key]
+        ]
+        if missing:
+            raise RuntimeError(f"Missing production dashboard settings: {', '.join(missing)}")
+        if MAIN_DATABASE_REF not in str(values["host"]) and MAIN_DATABASE_REF not in str(values["user"]):
+            raise RuntimeError("Production dashboard host or user does not match the approved project.")
+    else:
+        missing = [setting_names[key] for key in ("host", "user", "password") if not values[key]]
+        if missing:
+            return None
+        if any(MAIN_DATABASE_REF in str(values[key]) for key in ("host", "user", "dbname")):
+            log.error("Refusing to connect to the main SDSC database with pipeline credentials.")
+            return None
+
+    options = "-c search_path=public,bronze,silver,gold,archive,meta"
+    if production_mode:
+        options += " -c default_transaction_read_only=on"
+
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            host=values["host"],
+            port=values["port"] or 5432,
+            dbname=values["dbname"] or "postgres",
+            user=values["user"],
+            password=values["password"],
+            connect_timeout=8,
+            sslmode="require",
+            options=options,
+        )
+        if production_mode:
+            conn.set_session(readonly=True, autocommit=False)
+            with conn.cursor() as cursor:
+                cursor.execute("SHOW transaction_read_only")
+                if cursor.fetchone()[0] != "on":
+                    raise RuntimeError("The production dashboard connection is not read-only.")
+        return conn
+    except Exception as exc:
+        if conn:
+            conn.close()
+        log.exception("Could not establish the %s dashboard connection.", "production" if production_mode else "test")
+        if production_mode:
+            raise RuntimeError("Could not establish a read-only production dashboard connection.") from exc
         return None
 
 
@@ -73,7 +150,7 @@ def get_db_connection():
 # Data Fetchers (with caching)
 # ─────────────────────────────────────────────
 @st.cache_data(ttl=300)
-def fetch_prescriptive_data():
+def fetch_prescriptive_data(_cache_key):
     """Fetch faculty ratios, room utilization, TOPSIS rankings, and recommendations."""
     conn = get_db_connection()
     data = {}
@@ -134,11 +211,16 @@ def fetch_prescriptive_data():
                 """,
                 conn,
             )
-            conn.close()
             return data
-        except Exception:
-            if conn:
-                conn.close()
+        except Exception as exc:
+            log.exception("Could not load prescriptive dashboard data.")
+            if is_production_dashboard_mode():
+                raise RuntimeError("Could not load production prescriptive dashboard data.") from exc
+        finally:
+            conn.close()
+
+    if is_production_dashboard_mode():
+        raise RuntimeError("The read-only production dashboard connection is unavailable.")
 
     # Fallback to local CSV files
     data_dir = os.path.join(os.path.dirname(__file__), "data")
@@ -158,10 +240,26 @@ def fetch_prescriptive_data():
 
 
 @st.cache_data(ttl=300)
-def fetch_predictive_data():
+def fetch_predictive_data(_cache_key):
     """Fetch OLS forecasts, actuals, and expanding-window accuracy metrics."""
     conn = get_db_connection()
     data = {}
+    actuals_query = """
+        SELECT ap.academic_year,
+               COALESCE(p.program_name, 'College-Wide') AS program_name,
+               t.headcount
+        FROM gold.desc_yoy_enrollment_trend t
+        JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
+        LEFT JOIN silver.dim_program p ON t.program_key = p.program_key
+        WHERE ap.semester ILIKE '%1st%'
+        ORDER BY ap.academic_year;
+    """
+    if is_production_dashboard_mode() and _use_reporting_views():
+        actuals_query = """
+            SELECT academic_year, program_name, headcount
+            FROM gold.dashboard_historical_actuals
+            ORDER BY academic_year;
+        """
 
     if conn:
         try:
@@ -177,19 +275,7 @@ def fetch_predictive_data():
             )
 
             # 2. Historical Actuals (campus and program)
-            data["actuals"] = pd.read_sql(
-                """
-                SELECT ap.academic_year, 
-                       COALESCE(p.program_name, 'College-Wide') AS program_name,
-                       t.headcount
-                FROM gold.desc_yoy_enrollment_trend t
-                JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
-                LEFT JOIN silver.dim_program p ON t.program_key = p.program_key
-                WHERE ap.semester ILIKE '%1st%'
-                ORDER BY ap.academic_year;
-                """,
-                conn,
-            )
+            data["actuals"] = pd.read_sql(actuals_query, conn)
 
             # 3. Model Accuracy / Expanding Window
             data["accuracy"] = pd.read_sql(
@@ -201,62 +287,71 @@ def fetch_predictive_data():
                 """,
                 conn,
             )
-            conn.close()
             return data
-        except Exception:
-            if conn:
-                conn.close()
+        except Exception as exc:
+            log.exception("Could not load predictive dashboard data.")
+            if is_production_dashboard_mode():
+                raise RuntimeError("Could not load production predictive dashboard data.") from exc
+        finally:
+            conn.close()
 
-    data["ols"] = pd.DataFrame()
-    data["actuals"] = pd.DataFrame()
-    data["accuracy"] = pd.DataFrame()
+    if is_production_dashboard_mode():
+        raise RuntimeError("The read-only production dashboard connection is unavailable.")
+    data["ols"] = pd.DataFrame(columns=[
+        "program_name",
+        "forecast_horizon_yrs",
+        "target_year_label",
+        "forecasted_enrollment",
+        "forecast_lower_95",
+        "forecast_upper_95",
+    ])
+    data["actuals"] = pd.DataFrame(columns=["academic_year", "program_name", "headcount"])
+    data["accuracy"] = pd.DataFrame(columns=[
+        "program_name",
+        "annual_mape",
+        "annual_rmse",
+        "reliability_status",
+    ])
     return data
 
 
+def _predictive_data_ready(data):
+    required_columns = {
+        "ols": {"program_name", "forecast_horizon_yrs", "forecasted_enrollment"},
+        "actuals": {"academic_year", "program_name", "headcount"},
+        "accuracy": {"program_name", "annual_mape", "reliability_status"},
+    }
+    return (
+        not data["ols"].empty
+        and not data["actuals"].empty
+        and all(columns.issubset(data[name].columns) for name, columns in required_columns.items())
+    )
+
+
 @st.cache_data(ttl=300)
-def fetch_descriptive_data():
+def fetch_descriptive_data(_cache_key):
     """Fetch complete historical reporting data (4 pages)."""
     queries = {
         "trend": """
             SELECT ap.academic_year, ap.semester, t.headcount, t.prior_year_headcount,
                    t.yoy_growth_pct, t.new_student_count, t.old_student_count
-            FROM gold.desc_yoy_enrollment_trend t
-            JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
-            WHERE t.program_key IS NULL
-            ORDER BY ap.academic_year, ap.semester;
+            FROM gold.dashboard_enrollment_trend
+            ORDER BY academic_year, semester;
         """,
         "gender": """
-            SELECT gender AS category, COUNT(*) AS student_count,
-                   ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-            FROM silver.dim_student
-            WHERE gender IS NOT NULL AND gender <> 'Unknown'
-            GROUP BY gender
+            SELECT category, student_count, share_pct
+            FROM gold.dashboard_gender_distribution
             ORDER BY student_count DESC;
         """,
         "year_level": """
-            SELECT
-                CASE
-                    WHEN year_level IN ('I', '1ST YEAR') THEN '1st Year'
-                    WHEN year_level IN ('II', '2ND YEAR') THEN '2nd Year'
-                    WHEN year_level IN ('III', '3RD YEAR') THEN '3rd Year'
-                    WHEN year_level IN ('IV', '4TH YEAR') THEN '4th Year'
-                    ELSE 'Graduating / Other'
-                END AS category,
-                COUNT(*) AS student_count,
-                ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
-            FROM silver.fact_enrollment
-            GROUP BY 1
+            SELECT category, student_count, share_pct
+            FROM gold.dashboard_year_level_distribution
             ORDER BY student_count DESC;
         """,
         "decision_factors": """
-            SELECT 'Campus Cleanliness' AS item, ROUND(AVG(campus_cleanliness)::numeric, 2) AS mean_rating
-            FROM silver.fact_survey_response
-            UNION ALL SELECT 'Campus Safety', ROUND(AVG(campus_safety)::numeric, 2) FROM silver.fact_survey_response
-            UNION ALL SELECT 'Canteen', ROUND(AVG(campus_canteen)::numeric, 2) FROM silver.fact_survey_response
-            UNION ALL SELECT 'Teaching Quality', ROUND(AVG(teaching_quality)::numeric, 2) FROM silver.fact_survey_response
-            UNION ALL SELECT 'Student Interaction', ROUND(AVG(student_interaction)::numeric, 2) FROM silver.fact_survey_response
-            UNION ALL SELECT 'Facilities', ROUND(AVG(campus_facilities)::numeric, 2) FROM silver.fact_survey_response
-            UNION ALL SELECT 'Staff Professionalism', ROUND(AVG(staff_professionalism)::numeric, 2) FROM silver.fact_survey_response;
+            SELECT item, mean_rating
+            FROM gold.dashboard_survey_factor_averages
+            ORDER BY item;
         """,
         "distance_bands": """
             SELECT
@@ -293,9 +388,54 @@ def fetch_descriptive_data():
             ORDER BY transition;
         """,
     }
+    if not is_production_dashboard_mode() or not _use_reporting_views():
+        queries.update({
+            "trend": """
+                SELECT ap.academic_year, ap.semester, t.headcount, t.prior_year_headcount,
+                       t.yoy_growth_pct, t.new_student_count, t.old_student_count
+                FROM gold.desc_yoy_enrollment_trend t
+                JOIN silver.dim_academic_period ap ON t.period_key = ap.period_key
+                WHERE t.program_key IS NULL
+                ORDER BY ap.academic_year, ap.semester;
+            """,
+            "gender": """
+                SELECT gender AS category, COUNT(*) AS student_count,
+                       ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
+                FROM silver.dim_student
+                WHERE gender IS NOT NULL AND gender <> 'Unknown'
+                GROUP BY gender
+                ORDER BY student_count DESC;
+            """,
+            "year_level": """
+                SELECT CASE
+                           WHEN year_level IN ('I', '1ST YEAR') THEN '1st Year'
+                           WHEN year_level IN ('II', '2ND YEAR') THEN '2nd Year'
+                           WHEN year_level IN ('III', '3RD YEAR') THEN '3rd Year'
+                           WHEN year_level IN ('IV', '4TH YEAR') THEN '4th Year'
+                           ELSE 'Graduating / Other'
+                       END AS category,
+                       COUNT(*) AS student_count,
+                       ROUND(COUNT(*)::numeric / SUM(COUNT(*)) OVER() * 100, 1) AS share_pct
+                FROM silver.fact_enrollment
+                GROUP BY 1
+                ORDER BY student_count DESC;
+            """,
+            "decision_factors": """
+                SELECT 'Campus Cleanliness' AS item, ROUND(AVG(campus_cleanliness)::numeric, 2) AS mean_rating
+                FROM silver.fact_survey_response
+                UNION ALL SELECT 'Campus Safety', ROUND(AVG(campus_safety)::numeric, 2) FROM silver.fact_survey_response
+                UNION ALL SELECT 'Canteen', ROUND(AVG(campus_canteen)::numeric, 2) FROM silver.fact_survey_response
+                UNION ALL SELECT 'Teaching Quality', ROUND(AVG(teaching_quality)::numeric, 2) FROM silver.fact_survey_response
+                UNION ALL SELECT 'Student Interaction', ROUND(AVG(student_interaction)::numeric, 2) FROM silver.fact_survey_response
+                UNION ALL SELECT 'Facilities', ROUND(AVG(campus_facilities)::numeric, 2) FROM silver.fact_survey_response
+                UNION ALL SELECT 'Staff Professionalism', ROUND(AVG(staff_professionalism)::numeric, 2) FROM silver.fact_survey_response;
+            """,
+        })
 
     conn = get_db_connection()
     if conn is None:
+        if is_production_dashboard_mode():
+            raise RuntimeError("The read-only production dashboard connection is unavailable.")
         return {name: pd.DataFrame() for name in queries}, ["database connection"]
 
     data = {}
@@ -304,9 +444,11 @@ def fetch_descriptive_data():
         for name, query in queries.items():
             try:
                 data[name] = pd.read_sql(query, conn)
-            except Exception:
+            except Exception as exc:
                 conn.rollback()
                 log.exception("Could not load descriptive dashboard dataset %s", name)
+                if is_production_dashboard_mode():
+                    raise RuntimeError(f"Could not load production dashboard dataset '{name}'.") from exc
                 data[name] = pd.DataFrame()
                 errors.append(name)
     finally:
@@ -366,16 +508,44 @@ def render_prescriptive_tab(dashboards_info):
     with col_act3:
         if file_exists:
             size_kb = int(os.path.getsize(pbix_path) / 1024)
-            st.caption(f"Status: Live Gold Marts Connected · Local File: `{info['filename']}` ({size_kb} KB)")
+            status = "Production mode · read-only" if is_production_dashboard_mode() else "Local report file"
+            st.caption(f"Status: {status} · `{info['filename']}` ({size_kb} KB)")
 
     st.markdown("</div>", unsafe_allow_html=True)
 
     # Fetch Data
-    data = fetch_prescriptive_data()
+    try:
+        data = fetch_prescriptive_data(_dashboard_cache_key())
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
 
     # 4 Top KPI Cards (Matching Power BI Enrollment Planning top row)
-    top_barangay = data["barangay"]["barangay_name"].iloc[0] + ", " + data["barangay"]["city"].iloc[0] if not data["barangay"].empty else "Barangay 176-A, City of Caloocan"
-    top_course = data["course"]["course"].iloc[0] if not data["course"].empty else "Bachelor of Science in Criminology"
+    production_mode = is_production_dashboard_mode()
+    empty_label = "No production result" if production_mode else None
+    top_barangay = (
+        data["barangay"]["barangay_name"].iloc[0] + ", " + data["barangay"]["city"].iloc[0]
+        if not data["barangay"].empty else empty_label or "Barangay 176-A, City of Caloocan"
+    )
+    top_course = (
+        data["course"]["course"].iloc[0]
+        if not data["course"].empty else empty_label or "Bachelor of Science in Criminology"
+    )
+    top_barangay = escape(str(top_barangay))
+    top_course = escape(str(top_course))
+    if production_mode:
+        hiring_triggers = (
+            f"{int(data['faculty']['within_limit'].eq(False).sum())} Programs"
+            if not data["faculty"].empty else "No production result"
+        )
+        if data["rooms"].empty:
+            classroom_use = "No production result"
+        else:
+            latest_room = data["rooms"].sort_values("target_year_label").iloc[-1]
+            classroom_use = f"{latest_room['holt_utilization_pct']:.1f}%"
+    else:
+        hiring_triggers = "3 Programs"
+        classroom_use = "OK"
 
     st.markdown(
         f"""
@@ -390,11 +560,11 @@ def render_prescriptive_tab(dashboards_info):
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                 <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #64748B; margin-bottom: 6px;">Hiring Triggers</div>
-                <div style="font-size: 1.5rem; font-weight: 700; color: #B91C1C; line-height: 1.2;">3 Programs</div>
+                <div style="font-size: 1.5rem; font-weight: 700; color: #B91C1C; line-height: 1.2;">{hiring_triggers}</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                 <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #64748B; margin-bottom: 6px;">Classroom Use</div>
-                <div style="font-size: 1.5rem; font-weight: 700; color: #164E2E; line-height: 1.2;">OK</div>
+                <div style="font-size: 1.5rem; font-weight: 700; color: #164E2E; line-height: 1.2;">{classroom_use}</div>
             </div>
         </div>
         """,
@@ -430,23 +600,39 @@ def render_prescriptive_tab(dashboards_info):
         if not faculty_df.empty:
             sorted_fac = faculty_df.sort_values(by="computed_ratio", ascending=True).tail(8)
             bar_colors = [COLOR_RED if r > 30 else COLOR_GOLD if r >= 27 else COLOR_SLATE for r in sorted_fac["computed_ratio"]]
+            program_names = sorted_fac["program_name"].astype(str).tolist()
+            wrapped_program_names = [
+                "<br>".join(textwrap.wrap(name, width=28, break_long_words=False))
+                for name in program_names
+            ]
 
             fig_fac = go.Figure()
             fig_fac.add_trace(go.Bar(
                 x=sorted_fac["computed_ratio"],
-                y=sorted_fac["program_name"],
+                y=program_names,
                 orientation="h",
                 marker=dict(color=bar_colors),
                 text=[f"{r:.1f}" for r in sorted_fac["computed_ratio"]],
                 textposition="outside",
+                cliponaxis=False,
                 hovertemplate="<b>%{y}</b><br>Projected Ratio: %{x:.2f} : 1<extra></extra>",
             ))
             fig_fac.add_vline(x=30, line_width=1.5, line_dash="dash", line_color=COLOR_RED)
-            fig_fac.update_layout(
+            faculty_layout = {
                 **PLOTLY_LAYOUT_DEFAULTS,
-                height=320,
-                xaxis=dict(title="Student-to-Teacher Ratio", range=[0, max(35, sorted_fac["computed_ratio"].max() * 1.15)]),
-                yaxis=dict(autorange=True),
+                "height": 360,
+                "margin": dict(l=190, r=45, t=28, b=55),
+            }
+            fig_fac.update_layout(
+                **faculty_layout,
+                xaxis=dict(title="Students per teacher", range=[0, max(35, sorted_fac["computed_ratio"].max() * 1.15)]),
+                yaxis=dict(
+                    autorange=True,
+                    tickmode="array",
+                    tickvals=program_names,
+                    ticktext=wrapped_program_names,
+                    tickfont=dict(size=10),
+                ),
                 showlegend=False,
             )
             st.plotly_chart(fig_fac, use_container_width=True)
@@ -585,13 +771,224 @@ def render_prescriptive_tab(dashboards_info):
             },
         )
     else:
-        st.info("All capacity constraints currently satisfied. No urgent interventions required.")
+        if production_mode:
+            st.info("No production recommendations are available.")
+        else:
+            st.info("All capacity constraints currently satisfied. No urgent interventions required.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 
 # ─────────────────────────────────────────────
 # 2. PREDICTIVE OUTLOOK DASHBOARD VIEW
 # ─────────────────────────────────────────────
+def _render_production_predictive_data(data):
+    ols_df = data["ols"].copy()
+    actuals = data["actuals"].copy()
+    accuracy = data["accuracy"].copy()
+
+    if ols_df.empty or actuals.empty:
+        st.error("Production actuals or forecasts are empty; refusing to display placeholder values.")
+        return
+
+    actuals["academic_year"] = actuals["academic_year"].astype(str)
+    actuals["headcount"] = pd.to_numeric(actuals["headcount"], errors="coerce")
+    actuals = actuals.dropna(subset=["headcount"])
+    ols_df["forecast_horizon_yrs"] = pd.to_numeric(ols_df["forecast_horizon_yrs"], errors="coerce")
+    ols_df["forecasted_enrollment"] = pd.to_numeric(ols_df["forecasted_enrollment"], errors="coerce")
+    ols_df = ols_df.dropna(subset=["forecast_horizon_yrs", "forecasted_enrollment", "target_year_label"])
+    if actuals.empty or ols_df.empty:
+        st.error("Production actuals or forecasts contain no usable values.")
+        return
+
+    latest_year = sorted(actuals["academic_year"].unique())[-1]
+    latest_actuals = actuals[actuals["academic_year"] == latest_year]
+    actual_now = latest_actuals.set_index("program_name")["headcount"].to_dict()
+    forecast_horizons = sorted(ols_df["forecast_horizon_yrs"].astype(int).unique())
+    if "College-Wide" not in actual_now or "College-Wide" not in set(ols_df["program_name"]):
+        st.error("Production data is missing college-wide actuals or forecasts.")
+        return
+
+    last_horizon = forecast_horizons[-1]
+    college_forecasts = ols_df[ols_df["program_name"] == "College-Wide"]
+    if not set(forecast_horizons).issubset(set(college_forecasts["forecast_horizon_yrs"].astype(int))):
+        st.error("Production college-wide forecast horizons are incomplete.")
+        return
+
+    actual_programs = set(latest_actuals["program_name"])
+    forecast_programs = set(ols_df["program_name"])
+    programs = sorted(actual_programs.intersection(forecast_programs) - {"College-Wide"})
+    omitted_programs = sorted(forecast_programs - actual_programs - {"College-Wide"})
+
+    matrix_rows = []
+    for program in ["College-Wide"] + programs:
+        program_forecasts = ols_df[ols_df["program_name"] == program].sort_values("forecast_horizon_yrs")
+        if program_forecasts.empty:
+            continue
+        forecast_by_horizon = {
+            int(row["forecast_horizon_yrs"]): float(row["forecasted_enrollment"])
+            for _, row in program_forecasts.iterrows()
+        }
+        if last_horizon not in forecast_by_horizon:
+            continue
+
+        current_count = float(actual_now[program])
+        final_forecast = forecast_by_horizon[last_horizon]
+        change = round(final_forecast - current_count, 1)
+        change_pct = round(change / current_count * 100, 1) if current_count > 0 else None
+        accuracy_row = accuracy[accuracy["program_name"] == program]
+        if not accuracy_row.empty and pd.notna(accuracy_row["reliability_status"].iloc[0]):
+            status = str(accuracy_row["reliability_status"].iloc[0])
+        elif not accuracy_row.empty and pd.notna(accuracy_row["annual_mape"].iloc[0]):
+            status = "Review" if accuracy_row["annual_mape"].iloc[0] > 15 else "Reliable"
+        else:
+            status = "Unknown"
+
+        row = {
+            "Program": program,
+            "Actual Now": int(round(current_count)),
+        }
+        for horizon in forecast_horizons:
+            value = forecast_by_horizon.get(horizon)
+            row[f"Forecast Y{horizon}"] = int(round(value)) if value is not None else None
+        row.update({
+            "Change": change,
+            "Change %": f"{change_pct:+.1f}%" if change_pct is not None else "N/A",
+            "Status": status,
+        })
+        matrix_rows.append(row)
+
+    matrix_df = pd.DataFrame(matrix_rows)
+    college_row = matrix_df[matrix_df["Program"] == "College-Wide"]
+    if college_row.empty:
+        st.error("Production forecasts do not include a complete college-wide projection.")
+        return
+
+    top_programs = latest_actuals[latest_actuals["program_name"] != "College-Wide"]
+    top_program = (
+        top_programs.sort_values("headcount", ascending=False)["program_name"].iloc[0]
+        if not top_programs.empty else "No production result"
+    )
+    first_horizon = forecast_horizons[0]
+    forecast_labels = {
+        int(row["forecast_horizon_yrs"]): str(row["target_year_label"])
+        for _, row in college_forecasts.drop_duplicates("forecast_horizon_yrs").iterrows()
+    }
+    latest_year_display = escape(str(latest_year))
+    first_forecast_label = escape(forecast_labels[first_horizon])
+    final_forecast_label = escape(forecast_labels[last_horizon])
+    top_program_display = escape(str(top_program))
+    current_total = int(round(float(actual_now["College-Wide"])))
+    first_forecast = int(college_row[f"Forecast Y{first_horizon}"].iloc[0])
+    final_forecast = int(college_row[f"Forecast Y{last_horizon}"].iloc[0])
+    review_count = int((matrix_df["Status"] == "Review").sum())
+
+    st.markdown(
+        f"""
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px;">
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Actual Enrollment ({latest_year_display})</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #1E293B;">{current_total}</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Forecast ({first_forecast_label})</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #164E2E;">{first_forecast}</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Final Forecast ({final_forecast_label})</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #3F3A8C;">{final_forecast}</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Programs to Review</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #C98A12;">{review_count} Programs</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Top Enrolled Program ({latest_year_display})</div>
+                <div style="font-size: 1.15rem; font-weight: 800; color: #164E2E; line-height: 1.3;">{top_program_display}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if omitted_programs:
+        st.warning(
+            "Some forecasts have no matching actual enrollment in the latest year and are omitted: "
+            + ", ".join(omitted_programs)
+        )
+
+    col_program, col_status = st.columns([2, 1.8])
+    with col_program:
+        selected_program = st.selectbox("Program", ["College-Wide"] + programs, index=0)
+    with col_status:
+        statuses = sorted(matrix_df["Status"].dropna().unique())
+        selected_status = st.selectbox("Reliability Status", ["All"] + statuses, index=0)
+
+    selected_actuals = actuals[actuals["program_name"] == selected_program].sort_values("academic_year")
+    selected_forecasts = ols_df[ols_df["program_name"] == selected_program].sort_values("forecast_horizon_yrs")
+    forecast_start_year = selected_actuals["academic_year"].iloc[-1]
+    forecast_years = [forecast_start_year] + selected_forecasts["target_year_label"].astype(str).tolist()
+    forecast_values = [float(selected_actuals["headcount"].iloc[-1])] + selected_forecasts[
+        "forecasted_enrollment"
+    ].astype(float).tolist()
+
+    st.markdown(
+        '<div class="sdsc-card"><strong>Historical enrollment and forecast</strong>'
+        '<div style="font-size:0.8rem;color:#64748B;">Solid line: production actuals. Dashed line: production forecast.</div>',
+        unsafe_allow_html=True,
+    )
+    fig_line = go.Figure()
+    fig_line.add_trace(go.Scatter(
+        x=selected_actuals["academic_year"],
+        y=selected_actuals["headcount"],
+        mode="lines+markers",
+        name="Actual Headcount",
+        line=dict(color=COLOR_FOREST_GREEN, width=3),
+    ))
+    fig_line.add_trace(go.Scatter(
+        x=forecast_years,
+        y=forecast_values,
+        mode="lines+markers",
+        name="Forecast Projection",
+        line=dict(color=COLOR_INDIGO, width=3, dash="dash"),
+        marker=dict(symbol="diamond"),
+    ))
+    fig_line.update_layout(
+        **PLOTLY_LAYOUT_DEFAULTS,
+        height=320,
+        xaxis=dict(title="Academic Year"),
+        yaxis=dict(title="Enrolled Headcount", rangemode="tozero"),
+    )
+    st.plotly_chart(fig_line, use_container_width=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown(
+        f'<div class="sdsc-card"><strong>Projected change by program, through {final_forecast_label}</strong>',
+        unsafe_allow_html=True,
+    )
+    changes = matrix_df[matrix_df["Program"] != "College-Wide"].sort_values("Change")
+    if changes.empty:
+        st.info("No program-level production forecasts are available.")
+    else:
+        fig_change = go.Figure(go.Bar(
+            x=changes["Change"],
+            y=changes["Program"],
+            orientation="h",
+            marker=dict(color=[COLOR_GOLD if status == "Review" else COLOR_FOREST_GREEN for status in changes["Status"]]),
+            text=[f"{value:+.1f}" for value in changes["Change"]],
+            textposition="outside",
+        ))
+        fig_change.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=360, xaxis=dict(title="Net Headcount Change"))
+        st.plotly_chart(fig_change, use_container_width=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    filtered_matrix = matrix_df
+    if selected_status != "All":
+        filtered_matrix = filtered_matrix[filtered_matrix["Status"] == selected_status]
+    st.markdown('<div class="sdsc-card"><strong>Production forecast detail</strong>', unsafe_allow_html=True)
+    st.dataframe(filtered_matrix, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
 def render_predictive_tab(dashboards_info):
     info = dashboards_info["predictive"]
     pbix_path = os.path.join(os.path.dirname(__file__), "dashboards", info["filename"])
@@ -639,14 +1036,26 @@ def render_predictive_tab(dashboards_info):
     with col_act3:
         if file_exists:
             size_kb = int(os.path.getsize(pbix_path) / 1024)
-            st.caption(f"Status: Live Gold Marts Connected · Local File: `{info['filename']}` ({size_kb} KB)")
+            status = "Production mode · read-only" if is_production_dashboard_mode() else "Local report file"
+            st.caption(f"Status: {status} · `{info['filename']}` ({size_kb} KB)")
 
     st.markdown("</div>", unsafe_allow_html=True)
 
-    data = fetch_predictive_data()
+    try:
+        data = fetch_predictive_data(_dashboard_cache_key())
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
+    if is_production_dashboard_mode():
+        _render_production_predictive_data(data)
+        return
+
     ols_df = data["ols"]
     act_df = data["actuals"]
     acc_df = data["accuracy"]
+    if not _predictive_data_ready(data):
+        st.info("Predictive model data is unavailable. Connect to the dashboard database to view forecasts.")
+        return
 
     # Build Program Detail Matrix matching Power BI
     programs = sorted([p for p in ols_df["program_name"].unique() if p != "College-Wide"]) if not ols_df.empty else []
@@ -907,11 +1316,16 @@ def render_descriptive_tab(dashboards_info):
     with col_act3:
         if file_exists:
             size_kb = int(os.path.getsize(pbix_path) / 1024)
-            st.caption(f"Status: Live Gold Marts Connected · Local File: `{info['filename']}` ({size_kb} KB)")
+            status = "Production mode · read-only" if is_production_dashboard_mode() else "Local report file"
+            st.caption(f"Status: {status} · `{info['filename']}` ({size_kb} KB)")
 
     st.markdown("</div>", unsafe_allow_html=True)
 
-    data, data_errors = fetch_descriptive_data()
+    try:
+        data, data_errors = fetch_descriptive_data(_dashboard_cache_key())
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
     if data_errors:
         if data_errors == ["database connection"]:
             st.warning("Could not connect to the database, so descriptive charts are unavailable.")
@@ -943,22 +1357,43 @@ def render_descriptive_tab(dashboards_info):
     # ── SUB-PAGE 1: ENROLLMENT OVER TIME ──
     with p1:
         trend_df = data.get("trend", pd.DataFrame())
+        if is_production_dashboard_mode():
+            first_semester = trend_df[
+                trend_df["semester"].astype(str).str.contains("1st", case=False, na=False)
+            ].sort_values("academic_year") if not trend_df.empty else pd.DataFrame()
+            if first_semester.empty:
+                latest_headcount = "No production result"
+                latest_new_students = "No production result"
+                latest_new_share = "No production result"
+            else:
+                latest = first_semester.iloc[-1]
+                latest_headcount = f"{int(latest['headcount']):,}"
+                latest_new_students = f"{int(latest['new_student_count']):,}"
+                new_share = (
+                    float(latest["new_student_count"]) / float(latest["headcount"]) * 100
+                    if latest["headcount"] else 0
+                )
+                latest_new_share = f"{new_share:.1f}%"
+        else:
+            latest_headcount = "429"
+            latest_new_students = "85"
+            latest_new_share = "19.8%"
 
         # Top 3 KPI Cards
         st.markdown(
-            """
+            f"""
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px;">
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Headcount (Latest 1st Sem)</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">429</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">{latest_headcount}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">New Students (Latest 1st Sem)</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">85</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">{latest_new_students}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">New Student Share %</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #C98A12;">19.8%</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #C98A12;">{latest_new_share}</div>
                 </div>
             </div>
             """,
@@ -1044,17 +1479,37 @@ def render_descriptive_tab(dashboards_info):
         gender_df = data.get("gender", pd.DataFrame())
         year_df = data.get("year_level", pd.DataFrame())
         decision_df = data.get("decision_factors", pd.DataFrame())
+        if is_production_dashboard_mode():
+            profiled_cohort = (
+                f"{int(year_df['student_count'].sum()):,} enrollment records"
+                if not year_df.empty else "No production result"
+            )
+            if decision_df.empty:
+                leading_factor = "No production result"
+            else:
+                top_factor = decision_df.sort_values("mean_rating", ascending=False).iloc[0]
+                leading_factor = (
+                    f"{escape(str(top_factor['item']))} "
+                    f"({float(top_factor['mean_rating']):.2f} / 5)"
+                )
+            cohort_label = "Profiled Enrollment"
+            factor_label = "Highest Survey Rating"
+        else:
+            profiled_cohort = "1,546 Students"
+            leading_factor = "Location / Proximity (35.3%)"
+            cohort_label = "Profiled Enrollment Cohort"
+            factor_label = "Leading Decision Factor"
 
         st.markdown(
-            """
+            f"""
             <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 20px;">
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
-                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Profiled Enrollment Cohort</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">1,546 Students</div>
+                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">{cohort_label}</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">{profiled_cohort}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
-                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Leading Decision Factor</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">Location / Proximity (35.3%)</div>
+                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">{factor_label}</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">{leading_factor}</div>
                 </div>
             </div>
             """,
@@ -1092,21 +1547,21 @@ def render_descriptive_tab(dashboards_info):
             st.markdown(
                 """
                 <div class="sdsc-card" style="height: 100%;">
-                    <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Main reason for choosing SDSC</div>
-                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Decision factors from archived Student Satisfaction Survey (SSS) responses.</div>
+                    <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Survey factor average ratings</div>
+                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Mean ratings from Student Satisfaction Survey responses (1-5 scale).</div>
                 """,
                 unsafe_allow_html=True,
             )
             if not decision_df.empty:
                 fig_dec = go.Figure(go.Bar(
-                    x=decision_df["share_pct"],
-                    y=decision_df["decision_factor"],
+                    x=decision_df["mean_rating"],
+                    y=decision_df["item"],
                     orientation="h",
                     marker=dict(color=COLOR_FOREST_GREEN),
-                    text=[f"{v:.1f}%" for v in decision_df["share_pct"]],
+                    text=[f"{v:.2f}" for v in decision_df["mean_rating"]],
                     textposition="outside",
                 ))
-                fig_dec.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=330, xaxis=dict(title="Share of Responses (%)", range=[0, decision_df["share_pct"].max() * 1.25]))
+                fig_dec.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=330, xaxis=dict(title="Mean Rating (1-5)", range=[0, 5.5]))
                 st.plotly_chart(fig_dec, use_container_width=True)
             else:
                 st.info("No decision-factor responses are available to plot.")
@@ -1188,21 +1643,38 @@ def render_descriptive_tab(dashboards_info):
     with p4:
         sat_df = data.get("satisfaction", pd.DataFrame())
         ret_df = data.get("retention", pd.DataFrame())
+        if is_production_dashboard_mode():
+            satisfaction_value = (
+                f"{sat_df['weighted_avg_score'].mean():.2f} / 5.0"
+                if not sat_df.empty else "No production result"
+            )
+            recommendation_label = "Recommendation Metric"
+            recommendation_value = "Not available"
+            retention_value = (
+                f"{ret_df['retained_count'].sum() / ret_df['cohort_size'].sum() * 100:.1f}%"
+                if not ret_df.empty and ret_df["cohort_size"].sum()
+                else "No production result"
+            )
+        else:
+            satisfaction_value = "3.65 / 5.0"
+            recommendation_label = "Would Recommend SDSC (%)"
+            recommendation_value = "65.8%"
+            retention_value = "85.1%"
 
         st.markdown(
-            """
+            f"""
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px;">
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Avg Satisfaction (7 Items)</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">3.65 / 5.0</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #164E2E;">{satisfaction_value}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
-                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Would Recommend SDSC (%)</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">65.8%</div>
+                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">{recommendation_label}</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">{recommendation_value}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Average Cohort Retention</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #C98A12;">85.1%</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #C98A12;">{retention_value}</div>
                 </div>
             </div>
             """,

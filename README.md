@@ -149,6 +149,75 @@ SUPABASE_DB_PASSWORD=your_password
 
 For Streamlit local secrets (optional), copy `secrets.toml.example` to `.streamlit/secrets.toml`.
 
+### Production dashboard (read-only)
+
+Do not put production credentials in `SUPABASE_DB_*` or `DATABASE_URL`. Those
+settings are reserved for the ingestion/test pipeline, and the shared pipeline
+connection helper rejects the production project.
+
+For a dashboard-only deployment, have the database administrator:
+
+1. Review and run [`scripts/05_security/dashboard_reporting_views.sql`](scripts/05_security/dashboard_reporting_views.sql)
+   in production. It creates aggregate-only views for the dashboard's gender,
+   year-level, and survey summaries. This is a database schema change; do not
+   run it from the application.
+2. Create a separate PostgreSQL login (not `postgres`, a service-role key, or
+   the pipeline account) and grant it access only to the dashboard reporting
+   objects. Example grants for the current dashboard:
+
+   ```sql
+   CREATE ROLE sdsc_dashboard_reader LOGIN PASSWORD 'SET_A_STRONG_UNIQUE_PASSWORD'
+       NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+   ALTER ROLE sdsc_dashboard_reader SET default_transaction_read_only = on;
+   GRANT CONNECT ON DATABASE postgres TO sdsc_dashboard_reader;
+   REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA gold, silver FROM sdsc_dashboard_reader;
+   REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA gold, silver FROM sdsc_dashboard_reader;
+   REVOKE CREATE ON SCHEMA gold, silver FROM sdsc_dashboard_reader;
+   GRANT USAGE ON SCHEMA gold TO sdsc_dashboard_reader;
+   GRANT SELECT ON TABLE
+       gold.presc_constraint_check_faculty,
+       gold.presc_constraint_check_rooms,
+       gold.presc_topsis_barangay_rank,
+       gold.presc_topsis_course_demand_rank,
+       gold.prescriptive_recommendations,
+       gold.pred_ols_forecast,
+       gold.desc_yoy_enrollment_trend,
+       gold.pred_holt_forecast,
+       gold.desc_geospatial_concentration,
+       gold.desc_satisfaction_dimension_ranking,
+       gold.desc_satisfaction_retention_correlation,
+       gold.dashboard_historical_actuals,
+       gold.dashboard_enrollment_trend,
+       gold.dashboard_gender_distribution,
+       gold.dashboard_year_level_distribution,
+       gold.dashboard_survey_factor_averages
+       TO sdsc_dashboard_reader;
+   ```
+
+   Do not grant the dashboard role access to raw enrollment, student, or survey
+   response tables or any `silver` objects. The administrator-created reporting
+   views read their source data using the view owner's privileges and return
+   aggregates only. Verify the role has no inherited membership in a broader
+   database role. Confirm it can read the approved objects and cannot write
+   before using it.
+3. Configure only the separate `DASHBOARD_DB_*` values in local Streamlit
+   secrets or the dashboard app's Streamlit Cloud Secrets. The project ref must
+   be the approved production project:
+
+   ```toml
+   DASHBOARD_DB_PROJECT_REF = "thnrautbuolsiscfvxbc"
+   DASHBOARD_DB_HOST = "db.thnrautbuolsiscfvxbc.supabase.co"
+   DASHBOARD_DB_PORT = "5432"
+   DASHBOARD_DB_NAME = "postgres"
+   DASHBOARD_DB_USER = "sdsc_dashboard_reader"
+   DASHBOARD_DB_PASSWORD = "the-unique-read-only-role-password"
+   ```
+
+   With any `DASHBOARD_DB_*` setting present, the app exposes only the
+   Dashboard page, sets each database session read-only, and reports query
+   failures instead of showing local CSV data as if it were live production
+   data. Keep pipeline credentials out of this deployment.
+
 ### 3. Verify Pipeline Wiring
 Run the sanity check tool:
 ```bash
@@ -165,9 +234,18 @@ Access the application at `http://localhost:8501`.
 
 ## Deployment (Streamlit Community Cloud)
 
-1. Push this repository to GitHub.
-2. Visit [share.streamlit.io](https://share.streamlit.io) and link your repository.
-3. In **App Settings > Secrets**, paste the following keys:
+1. Keep the GitHub repository private and deploy the `final_testdataonly`
+   branch through [Streamlit Community Cloud](https://share.streamlit.io).
+2. In the app's **Settings > Sharing**, select **Only specific people can view
+   this app** and invite only your group members. Do not switch it to **This app
+   is public and searchable**. Streamlit documents private app access in its
+   [sharing guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app).
+3. For a dashboard-only production deployment, have the database administrator
+   provision the read-only account and reporting views above. In **App Settings
+   > Secrets**, paste only the `DASHBOARD_DB_*` values shown above. Do not add
+   production credentials under `SUPABASE_DB_*`.
+4. For a separate test/ingestion app, use only its non-production
+   `SUPABASE_DB_*` settings:
    ```toml
    POWER_BI_EMBED_URL = "https://app.powerbi.com/view?r=YOUR_EMBED_CODE"
    SUPABASE_DB_HOST = "aws-1-ap-south-1.pooler.supabase.com"
@@ -176,7 +254,8 @@ Access the application at `http://localhost:8501`.
    SUPABASE_DB_USER = "postgres.your_user_id"
    SUPABASE_DB_PASSWORD = "your_password"
    ```
-4. Deploy the app.
+5. Deploy the app and confirm its Sharing setting remains private before
+   distributing the URL.
 
 ---
 
