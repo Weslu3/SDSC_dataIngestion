@@ -20,9 +20,16 @@ Deploy free:
 import streamlit as st
 import os
 from datetime import datetime
-from dotenv import load_dotenv
+from pathlib import Path
+from streamlit.errors import StreamlitSecretNotFoundError
 
-load_dotenv()
+from app_config import (
+    DATABASE_SECRET_KEYS,
+    bridge_database_secrets,
+    load_app_environment,
+)
+
+load_app_environment(Path(__file__).resolve().parent)
 
 from pipeline_stages import (
     STAGES,
@@ -303,16 +310,16 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Bridge Streamlit secrets into real environment variables
+# Bridge configured Streamlit secrets into the environment.
+database_environment_snapshot = {
+    key: os.environ.get(key) for key in DATABASE_SECRET_KEYS
+}
 try:
-    for key in [
-        "SUPABASE_DB_HOST", "SUPABASE_DB_PORT", "SUPABASE_DB_NAME",
-        "SUPABASE_DB_USER", "SUPABASE_DB_PASSWORD",
-    ]:
-        if key in st.secrets:
-            os.environ[key] = st.secrets[key]
-except Exception:
-    pass
+    bridge_database_secrets(st.secrets, os.environ, database_environment_snapshot)
+except StreamlitSecretNotFoundError:
+    for key, value in database_environment_snapshot.items():
+        if value:
+            os.environ[key] = value
 
 # ─────────────────────────────────────────────
 # Sidebar: Navigation & Identity

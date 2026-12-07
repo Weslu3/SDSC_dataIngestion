@@ -149,6 +149,35 @@ SUPABASE_DB_PASSWORD=your_password
 
 For Streamlit local secrets (optional), copy `secrets.toml.example` to `.streamlit/secrets.toml`.
 
+### Preparing an actual-data ingestion demo safely
+
+The ingestion pipeline is intentionally blocked from connecting to the main
+database. For a demo using actual enrollment facts, have the database
+administrator review [`scripts/05_security/export_demo_enrollment.sql`](scripts/05_security/export_demo_enrollment.sql)
+against the production schema and run it once from an approved read-only
+session. Export that query result as CSV; it reads `silver.fact_enrollment`
+and its supporting dimensions, and excludes names, student IDs, contact
+details, dates of birth, exact addresses, surveys, and predictive/forecast
+tables. It emits random per-export student keys and coarse province/region
+fields.
+
+Treat the result as pseudonymized personal data, not anonymous data. Keep the
+export and demo app restricted to approved viewers, and do not put production
+credentials in the ingestion app. Run the query once per demo snapshot; for a
+retry, reuse the same CSV because a fresh export generates new student keys.
+Convert the approved CSV locally:
+
+```powershell
+python scripts\00_etl_utils\prepare_demo_enrollment.py `
+  --input C:\approved\demo_enrollment.csv `
+  --output data\actual_enrollment_demo.xlsx
+```
+
+The converter rejects any missing or unexpected columns and creates synthetic
+student labels while retaining the approved enrollment attributes. Configure
+the app with test-database credentials, then upload the workbook through the
+normal ingestion workflow. Files in `data\` are ignored by Git.
+
 ### Production dashboard (read-only)
 
 Do not put production credentials in `SUPABASE_DB_*` or `DATABASE_URL`. Those
@@ -225,6 +254,18 @@ python check_wiring.py
 ```
 
 ### 4. Run the Web Application
+
+For local development with the test database, select `.env.test` before
+starting Streamlit:
+
+```powershell
+$env:SDSC_ENV_FILE = ".env.test"
+streamlit run app.py
+```
+
+The app loads `.env` by default. `SDSC_ENV_FILE` explicitly selects another
+local environment file and fails clearly if that file does not exist.
+
 ```bash
 streamlit run app.py
 ```
