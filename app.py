@@ -526,7 +526,7 @@ elif page == "Dashboard":
             "filename": "SDSC_Descriptive_v2.pbix",
             "badge": "Descriptive Layer · Medallion Warehouse Ingestion",
             "desc": (
-                "Historical diagnostic tier analyzing enrollment baseline: multi-year enrollment "
+                "Descriptive layer analyzing enrollment baseline: multi-year enrollment "
                 "distributions, academic program breakdown, student demographic profiling, PSGC "
                 "geographic residency patterns, and retention trends."
             ),

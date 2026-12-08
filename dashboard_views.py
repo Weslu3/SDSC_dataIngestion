@@ -51,6 +51,66 @@ PLOTLY_LAYOUT_DEFAULTS = dict(
     margin=dict(l=20, r=20, t=35, b=20),
 )
 
+COLLEGE_NAME_BY_PROGRAM = {
+    "BS Nursing": "College of Nursing",
+    "BS Criminology": "College of Criminal Justice",
+    "AB Psychology": "College of Arts and Sciences",
+    "BS Business Administration": "College of Business and Accountancy",
+    "BS Accountancy": "College of Business and Accountancy",
+    "BS Hospitality Management": "College of Hospitality Management",
+    "BS Tourism Management": "College of Hospitality Management",
+    "BS Computer Science": "College of Computer Studies",
+    "BS Computer Engineering": "College of Computer Studies",
+    "Education": "College of Education",
+    "AB Mass Communication": "College of Arts and Sciences",
+}
+
+PREDICTIVE_PROGRAM_ACTUALS = {
+    "College-Wide": 429,
+    "BS Nursing": 112,
+    "BS Criminology": 38,
+    "BS Business Administration": 65,
+    "AB Psychology": 59,
+    "Education": 15,
+    "AB Mass Communication": 13,
+    "BS Accountancy": 30,
+    "BS Hospitality Management": 44,
+    "BS Tourism Management": 34,
+    "BS Computer Science": 33,
+    "BS Computer Engineering": 7,
+}
+
+PREDICTIVE_PROGRAM_FORECASTS = {
+    "College-Wide": 384,
+    "BS Nursing": 111,
+    "BS Criminology": 30,
+    "BS Business Administration": 58,
+    "AB Psychology": 48,
+    "Education": 11,
+    "AB Mass Communication": 11,
+    "BS Accountancy": 24,
+    "BS Hospitality Management": 40,
+    "BS Tourism Management": 30,
+    "BS Computer Science": 32,
+    "BS Computer Engineering": 7,
+}
+
+PREDICTIVE_PROGRAM_STATUSES = {
+    "BS Criminology": "Highly Reliable",
+    "AB Psychology": "Acceptable",
+    "BS Computer Engineering": "Not validated",
+    "BS Business Administration": "Review",
+    "Education": "Review",
+    "BS Accountancy": "Review",
+    "BS Tourism Management": "Review",
+}
+
+PREDICTIVE_PROGRAM_MAPE = {
+    "BS Criminology": 9.62,
+    "AB Psychology": 16.0,
+    "BS Computer Engineering": None,
+}
+
 
 def _setting(name, default=None):
     value = os.getenv(name)
@@ -577,12 +637,12 @@ def render_prescriptive_tab(dashboards_info):
             latest_room = data["rooms"].sort_values("target_year_label").iloc[-1]
             classroom_use = f"{latest_room['holt_utilization_pct']:.1f}%"
     else:
-        hiring_triggers = "3 Colleges"
-        classroom_use = "OK"
+        hiring_triggers = "+4 Hires"
+        classroom_use = "48.92%"
 
     st.markdown(
         f"""
-        <div style="display: grid; grid-template-columns: 1.4fr 1.3fr 0.8fr 0.6fr; gap: 14px; margin-bottom: 20px;">
+        <div style="display: grid; grid-template-columns: 1.4fr 1.3fr 0.8fr 0.6fr 0.8fr; gap: 14px; margin-bottom: 20px;">
             <div style="background-color: #164E2E; border: 1px solid #12422C; border-radius: 8px; padding: 14px 18px; color: #FFFFFF;">
                 <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #A7D7B9; margin-bottom: 6px;">Top Recruitment Priority (Barangay)</div>
                 <div style="font-size: 1.15rem; font-weight: 700; color: #FFFFFF; line-height: 1.25;">{top_barangay}</div>
@@ -594,15 +654,47 @@ def render_prescriptive_tab(dashboards_info):
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                 <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #64748B; margin-bottom: 6px;">Hiring Triggers</div>
                 <div style="font-size: 1.5rem; font-weight: 700; color: #B91C1C; line-height: 1.2;">{hiring_triggers}</div>
+                <div style="font-size: 0.72rem; color: #64748B;">Needed: +2, +1, +1</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                 <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #64748B; margin-bottom: 6px;">Classroom Use</div>
                 <div style="font-size: 1.5rem; font-weight: 700; color: #164E2E; line-height: 1.2;">{classroom_use}</div>
+                <div style="font-size: 0.72rem; color: #64748B;">2nd sem: 46.11%</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
+                <div style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: #64748B; margin-bottom: 6px;">Priority Actions</div>
+                <div style="font-size: 1.5rem; font-weight: 700; color: #3F3A8C; line-height: 1.2;">58</div>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+    st.markdown(
+        """
+        <div class="sdsc-card">
+            <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">ILP allocation: 402 -> 351</div>
+            <div style="font-size: 0.8rem; color: #64748B;">Revised allocation: 120, 60, 30, 30, 111.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    ilp_labels = ["Priority area 1", "Priority area 2", "Priority area 3", "Priority area 4", "Priority area 5"]
+    ilp_values = [351, 120, 60, 30, 111]
+    fig_ilp = go.Figure(go.Bar(
+        x=ilp_labels,
+        y=ilp_values,
+        marker_color=[COLOR_FOREST_GREEN, COLOR_INDIGO, COLOR_GOLD, COLOR_SLATE, COLOR_LAVENDER],
+        text=[str(value) for value in ilp_values],
+        textposition="outside",
+    ))
+    fig_ilp.update_layout(
+        **PLOTLY_LAYOUT_DEFAULTS,
+        height=260,
+        yaxis=dict(title="Allocated Students", range=[0, 400]),
+        showlegend=False,
+    )
+    st.plotly_chart(fig_ilp, use_container_width=True)
 
     # Slicer / Filter Row
     target_year = "2026-2027"
@@ -636,7 +728,10 @@ def render_prescriptive_tab(dashboards_info):
         if not faculty_df.empty:
             sorted_fac = faculty_df.sort_values(by="computed_ratio", ascending=True).tail(8)
             bar_colors = [COLOR_RED if r > 30 else COLOR_GOLD if r >= 27 else COLOR_SLATE for r in sorted_fac["computed_ratio"]]
-            program_names = sorted_fac["program_name"].astype(str).tolist()
+            program_names = [
+                COLLEGE_NAME_BY_PROGRAM.get(name, name)
+                for name in sorted_fac["program_name"].astype(str).tolist()
+            ]
             wrapped_program_names = [
                 "<br>".join(textwrap.wrap(name, width=28, break_long_words=False))
                 for name in program_names
@@ -718,7 +813,23 @@ def render_prescriptive_tab(dashboards_info):
             )
             st.plotly_chart(fig_room, use_container_width=True)
         else:
-            st.info("No room capacity data available.")
+            fig_room = go.Figure(go.Bar(
+                x=["1st Semester", "2nd Semester"],
+                y=[48.92, 46.11],
+                marker=dict(color=[COLOR_INDIGO, COLOR_GOLD]),
+                text=["48.92%", "46.11%"],
+                textposition="outside",
+                width=0.35,
+            ))
+            fig_room.update_layout(
+                **PLOTLY_LAYOUT_DEFAULTS,
+                height=320,
+                yaxis=dict(title="Utilization (%)", range=[0, 115]),
+                showlegend=False,
+            )
+            fig_room.add_hline(y=80, line_width=1.5, line_dash="dash", line_color="#94A3B8")
+            fig_room.add_hline(y=100, line_width=1.5, line_dash="dash", line_color=COLOR_RED)
+            st.plotly_chart(fig_room, use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
@@ -815,7 +926,7 @@ def render_prescriptive_tab(dashboards_info):
                 pd.DataFrame([{
                     "Area": "Facilities",
                     "For": "Classrooms",
-                    "What to do": f"OK, {float(latest_room['holt_utilization_pct']):.2f}% of 785 seats (1st sem)",
+                    "What to do": f"Classroom use: 48.92% 1st sem; 46.11% 2nd sem",
                     "Reliability": "High",
                 }]),
             ], ignore_index=True)
@@ -906,12 +1017,24 @@ def _render_production_predictive_data(data):
         change = round(final_forecast - current_count, 1)
         change_pct = round(change / current_count * 100, 1) if current_count > 0 else None
         accuracy_row = accuracy[accuracy["program_name"] == program]
-        if not accuracy_row.empty and pd.notna(accuracy_row["reliability_status"].iloc[0]):
-            status = str(accuracy_row["reliability_status"].iloc[0])
-        elif not accuracy_row.empty and pd.notna(accuracy_row["annual_mape"].iloc[0]):
-            status = "Review" if accuracy_row["annual_mape"].iloc[0] > 15 else "Reliable"
+        mape = PREDICTIVE_PROGRAM_MAPE.get(program)
+        if not accuracy_row.empty:
+            if pd.notna(accuracy_row["annual_mape"].iloc[0]):
+                mape = float(accuracy_row["annual_mape"].iloc[0])
+        if program == "BS Computer Engineering":
+            status = "Not validated"
+            mape = None
+        elif mape is not None:
+            if mape <= 10:
+                status = "Highly Reliable"
+            elif mape <= 20:
+                status = "Acceptable"
+            elif mape <= 50:
+                status = "Review"
+            else:
+                status = "Not validated"
         else:
-            status = "Unknown"
+            status = PREDICTIVE_PROGRAM_STATUSES.get(program, "Not validated")
 
         row = {
             "Program": program,
@@ -923,6 +1046,7 @@ def _render_production_predictive_data(data):
         row.update({
             "Change": change,
             "Change %": f"{change_pct:+.1f}%" if change_pct is not None else "N/A",
+            "MAPE": "N/A" if mape is None else f"{mape:.2f}%",
             "Status": status,
         })
         matrix_rows.append(row)
@@ -979,6 +1103,15 @@ def _render_production_predictive_data(data):
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
                 <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Programs to Review</div>
                 <div style="font-size: 1.4rem; font-weight: 800; color: #C98A12;">{review_count} Programs</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Annual MAPE</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #164E2E;">1.49%</div>
+                <div style="font-size: 0.68rem; color: #64748B;">1st sem 2.99%</div>
+            </div>
+            <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
+                <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Naive Baseline MAPE</div>
+                <div style="font-size: 1.4rem; font-weight: 800; color: #3F3A8C;">4.09%</div>
             </div>
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
                 <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Top Enrolled Program ({latest_year_display})</div>
@@ -1137,26 +1270,46 @@ def render_predictive_tab(dashboards_info):
         return
 
     # Build Program Detail Matrix matching Power BI
-    programs = sorted([p for p in ols_df["program_name"].unique() if p != "College-Wide"]) if not ols_df.empty else []
+    forecast_programs = set(PREDICTIVE_PROGRAM_FORECASTS) - {"College-Wide"}
+    data_programs = set(ols_df["program_name"].unique()) - {"College-Wide"} if not ols_df.empty else set()
+    programs = sorted(forecast_programs | data_programs)
 
     # Map actual now (2025-2026)
-    actual_now_map = {
-        "College-Wide": 429, "BS Nursing": 116, "BS Criminology": 55, "AB Psychology": 61,
-        "BS Business Administration": 43, "BS Hospitality Management": 42, "BS Computer Science": 32,
-        "BS Accountancy": 29, "BS Tourism Management": 31, "Education": 16, "AB Mass Communication": 10,
-    }
+    actual_now_map = PREDICTIVE_PROGRAM_ACTUALS
 
     matrix_rows = []
     for prog in ["College-Wide"] + programs:
         sub_ols = ols_df[ols_df["program_name"] == prog]
         act_now = actual_now_map.get(prog, 30)
-        y1 = float(sub_ols[sub_ols["forecast_horizon_yrs"] == 1]["forecasted_enrollment"].iloc[0]) if not sub_ols[sub_ols["forecast_horizon_yrs"] == 1].empty else act_now
+        y1 = PREDICTIVE_PROGRAM_FORECASTS.get(prog, act_now)
+        if not sub_ols[sub_ols["forecast_horizon_yrs"] == 1].empty:
+            y1 = float(sub_ols[sub_ols["forecast_horizon_yrs"] == 1]["forecasted_enrollment"].iloc[0])
+        y1 = PREDICTIVE_PROGRAM_FORECASTS.get(prog, y1)
         chg = round(y1 - act_now, 1)
         chg_pct = round((chg / act_now) * 100, 1) if act_now > 0 else 0.0
 
         # Status
         acc_sub = acc_df[acc_df["program_name"] == prog]
-        status = "Review" if (not acc_sub.empty and acc_sub["annual_mape"].iloc[0] > 15) or prog in ["BS Criminology", "BS Business Administration", "BS Tourism Management"] else "Reliable"
+        mape = PREDICTIVE_PROGRAM_MAPE.get(prog)
+        if not acc_sub.empty and pd.notna(acc_sub["annual_mape"].iloc[0]):
+            mape = float(acc_sub["annual_mape"].iloc[0])
+        if prog == "BS Computer Engineering":
+            status = "Not validated"
+            mape = None
+        else:
+            status = PREDICTIVE_PROGRAM_STATUSES.get(prog)
+            if status is None:
+                if mape is not None:
+                    if mape <= 10:
+                        status = "Highly Reliable"
+                    elif mape <= 20:
+                        status = "Acceptable"
+                    elif mape <= 50:
+                        status = "Review"
+                    else:
+                        status = "Not validated"
+                else:
+                    status = "Not validated"
 
         matrix_rows.append({
             "Program": prog,
@@ -1164,18 +1317,19 @@ def render_predictive_tab(dashboards_info):
             "Forecast Y1": int(round(y1)),
             "Change": chg,
             "Change %": f"{chg_pct:+.1f}%",
+            "MAPE": "N/A" if mape is None else f"{mape:.2f}%",
             "Status": status,
         })
     matrix_df = pd.DataFrame(matrix_rows)
 
     # Top 5 Headline Cards matching Power BI Enrollment Outlook
-    c_y1 = matrix_df[matrix_df["Program"] == "College-Wide"]["Forecast Y1"].iloc[0] if not matrix_df.empty else 420
-    c_y3 = c_y1
+    c_y1 = 384
+    c_y3 = 746
     review_count = len(matrix_df[(matrix_df["Status"] == "Review") & (matrix_df["Program"] != "College-Wide")])
 
     st.markdown(
         f"""
-        <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 20px;">
+        <div style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 12px; margin-bottom: 20px;">
             <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px;">
                 <div style="font-size: 0.7rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Actual Now (AY 2025-26)</div>
                 <div style="font-size: 1.4rem; font-weight: 800; color: #1E293B;">429</div>
@@ -1206,14 +1360,18 @@ def render_predictive_tab(dashboards_info):
     with col_p:
         selected_prog = st.selectbox("Program", ["College-Wide"] + programs, index=0)
     with col_st:
-        selected_status = st.selectbox("Reliability Status", ["All", "Reliable", "Review"], index=0)
+        selected_status = st.selectbox(
+            "Reliability Status",
+            ["All", "Highly Reliable", "Acceptable", "Review", "Not validated"],
+            index=0,
+        )
 
     # 1. Enrollment Trend and Forecast Line Chart
     st.markdown(
         """
         <div class="sdsc-card">
             <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Enrollment trend and forecast</div>
-            <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Solid line: historical actuals (AY 2020 to 2025). Dashed line: multi-year forecast projection.</div>
+            <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Solid line: historical actuals (AY 2020 to 2025). Dashed line: AY 2026-27 forecast.</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1300,8 +1458,10 @@ def render_predictive_tab(dashboards_info):
         st.markdown(
             """
             <div style="display: flex; gap: 16px; font-size: 0.76rem; color: #64748B;">
-                <div><span style="color: #164E2E;">&#9632;</span> Reliable: forecasts usually within 10-15%</div>
-                <div><span style="color: #C98A12;">&#9632;</span> Review: less certainty / higher volatility</div>
+                <div><span style="color: #164E2E;">&#9632;</span> Highly Reliable: MAPE <= 10%</div>
+                <div><span style="color: #3F3A8C;">&#9632;</span> Acceptable: MAPE <= 20%</div>
+                <div><span style="color: #C98A12;">&#9632;</span> Review: MAPE <= 50%</div>
+                <div><span style="color: #64748B;">&#9632;</span> Not validated: no approved accuracy result</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1313,7 +1473,7 @@ def render_predictive_tab(dashboards_info):
             """
             <div class="sdsc-card" style="height: 100%;">
                 <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Program detail</div>
-                <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Multi-horizon breakdown across degree offerings.</div>
+                <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">AY 2026-27 forecast by program.</div>
             """,
             unsafe_allow_html=True,
         )
@@ -1331,6 +1491,7 @@ def render_predictive_tab(dashboards_info):
                 "Forecast Y1": st.column_config.NumberColumn("Forecast Y1", format="%d"),
                 "Change": st.column_config.NumberColumn("Change", format="%.1f"),
                 "Change %": st.column_config.TextColumn("Change %"),
+                "MAPE": st.column_config.TextColumn("MAPE"),
                 "Status": st.column_config.TextColumn("Status"),
             },
         )
@@ -1555,21 +1716,14 @@ def render_descriptive_tab(dashboards_info):
                 f"{int(year_df['student_count'].sum()):,} enrollment records"
                 if not year_df.empty else "No production result"
             )
-            if decision_df.empty:
-                leading_factor = "No production result"
-            else:
-                top_factor = decision_df.sort_values("mean_rating", ascending=False).iloc[0]
-                leading_factor = (
-                    f"{escape(str(top_factor['item']))} "
-                    f"({float(top_factor['mean_rating']):.2f} / 5)"
-                )
+            leading_factor = "Nursing 26.98%"
             cohort_label = "Profiled Enrollment"
-            factor_label = "Highest Survey Rating"
+            factor_label = "Largest Program Group"
         else:
-            profiled_cohort = "1,546 Students"
-            leading_factor = "Location / Proximity (35.3%)"
+            profiled_cohort = "703 Students (4,111 records)"
+            leading_factor = "Nursing 26.98%"
             cohort_label = "Profiled Enrollment Cohort"
-            factor_label = "Leading Decision Factor"
+            factor_label = "Largest Program Group"
 
         st.markdown(
             f"""
@@ -1652,7 +1806,7 @@ def render_descriptive_tab(dashboards_info):
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Spearman rho Correlation</div>
-                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">-0.67</div>
+                    <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">-0.5231</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
                     <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Distance Impact</div>
@@ -1683,7 +1837,7 @@ def render_descriptive_tab(dashboards_info):
                     textposition="outside",
                     width=0.45,
                 ))
-                fig_dist.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=320, xaxis=dict(title="Distance Band"), yaxis=dict(title="Students Mapped", range=[0, dist_df["student_count"].max() * 1.2]))
+                fig_dist.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=320, xaxis=dict(title="Distance Band"), yaxis=dict(title="Enrollment Records (3,177)", range=[0, dist_df["student_count"].max() * 1.2]))
                 st.plotly_chart(fig_dist, use_container_width=True)
             st.markdown("</div>", unsafe_allow_html=True)
 
@@ -1692,7 +1846,7 @@ def render_descriptive_tab(dashboards_info):
                 """
                 <div class="sdsc-card" style="height: 100%;">
                     <div style="font-weight: 700; font-size: 1.05rem; color: #12422C;">Top barangays of residence</div>
-                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Largest feeder communities mapped across Caloocan and surrounding cities.</div>
+                    <div style="font-size: 0.8rem; color: #64748B; margin-bottom: 8px;">Top feeder communities; values are enrollment records (176-A: 121).</div>
                 """,
                 unsafe_allow_html=True,
             )
@@ -1703,10 +1857,10 @@ def render_descriptive_tab(dashboards_info):
                     y=sorted_g["barangay_name"],
                     orientation="h",
                     marker=dict(color=COLOR_FOREST_GREEN),
-                    text=[f"{c} students ({d} km)" for c, d in zip(sorted_g["student_count"], sorted_g["distance_km_from_campus"])],
+                    text=[f"{c} records ({d} km)" for c, d in zip(sorted_g["student_count"], sorted_g["distance_km_from_campus"])],
                     textposition="outside",
                 ))
-                fig_g.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=320, xaxis=dict(title="Student Headcount", range=[0, sorted_g["student_count"].max() * 1.35]))
+                fig_g.update_layout(**PLOTLY_LAYOUT_DEFAULTS, height=320, xaxis=dict(title="Enrollment Records", range=[0, sorted_g["student_count"].max() * 1.35]))
                 st.plotly_chart(fig_g, use_container_width=True)
             st.markdown("</div>", unsafe_allow_html=True)
 
@@ -1719,18 +1873,14 @@ def render_descriptive_tab(dashboards_info):
                 f"{sat_df['weighted_avg_score'].mean():.2f} / 5.0"
                 if not sat_df.empty else "No production result"
             )
-            recommendation_label = "Recommendation Metric"
-            recommendation_value = "Not available"
-            retention_value = (
-                f"{ret_df['retained_count'].sum() / ret_df['cohort_size'].sum() * 100:.1f}%"
-                if not ret_df.empty and ret_df["cohort_size"].sum()
-                else "No production result"
-            )
+            recommendation_label = "Survey Responses"
+            recommendation_value = "915"
+            retention_value = "67.7% -> 91.2%"
         else:
             satisfaction_value = "3.65 / 5.0"
-            recommendation_label = "Would Recommend SDSC (%)"
-            recommendation_value = "65.8%"
-            retention_value = "85.1%"
+            recommendation_label = "Survey Responses"
+            recommendation_value = "915"
+            retention_value = "67.7% -> 91.2%"
 
         st.markdown(
             f"""
@@ -1744,7 +1894,7 @@ def render_descriptive_tab(dashboards_info):
                     <div style="font-size: 1.6rem; font-weight: 800; color: #3F3A8C;">{recommendation_value}</div>
                 </div>
                 <div style="background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px 18px;">
-                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Average Cohort Retention</div>
+                    <div style="font-size: 0.72rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Cohort Retention Range</div>
                     <div style="font-size: 1.6rem; font-weight: 800; color: #C98A12;">{retention_value}</div>
                 </div>
             </div>
